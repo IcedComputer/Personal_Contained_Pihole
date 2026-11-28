@@ -3,7 +3,7 @@
 # Pi-hole Update Manager
 # File: updates.sh
 # Created: 2020-07-25
-# Last Modified: 2026-11-11
+# Last Modified: 2026-11-27
 # Version: 2.1.1
 #
 # Description: Automated update manager for Pi-hole configurations
@@ -179,78 +179,112 @@ check_and_import_new_keys() {
     local keys_cache_dir="$CONFIG/public-gpg-keys"
     mkdir -p "$keys_cache_dir"
     
-    # Get list of .gpg files from GitHub repository
     debug_log "Fetching key list from GitHub..."
-    
-    # Try to get directory listing (GitHub API would be better, but this works)
-    # We'll download each key and compare fingerprints
-    local keys_to_check=(
-        "encrypt.allow.gpg"
-        "civic.allow.gpg"
-        "financial.allow.gpg"
-        "international.allow.gpg"
-        "medical.allow.gpg"
-        "tech.allow.gpg"
-    )
+
+    local api_url="https://api.github.com/repos/IcedComputer/Personal_Contained_Pihole/contents/installer/public-gpg-keys?ref=main"
+    local key_listing
+    if ! key_listing=$(curl --tlsv1.3 --fail --location --connect-timeout 10 --max-time 30 \
+        --silent --show-error "$api_url" 2>&1); then
+        log_error "Failed to list public GPG keys: $key_listing"
+        return 1
+    fi
+
+    # Discover all .gpg files, regardless of their names.
+    local key_urls
+    key_urls=$(printf '%s\n' "$key_listing" | grep -oP '"download_url":\s*"\K[^"]+\.gpg(?=")' || true)
+    if [[ -z "$key_urls" ]]; then
+        debug_log "No public key files found in repository"
+        return 0
+    fi
     
     local imported_count=0
     local skipped_count=0
     local failed_count=0
     
-    # Get currently imported key fingerprints
-    local current_fingerprints=$(gpg --list-keys --fingerprint 2>/dev/null | grep -E "^[[:space:]]+Key fingerprint" | awk -F= '{print $2}' | tr -d ' ' || echo "")
-    debug_log "Current GPG fingerprints in keyring: $(echo "$current_fingerprints" | wc -l) keys"
-    
     # Check each potential key file
-    for key_file in "${keys_to_check[@]}"; do
-        local key_url="${REPO_BASE_BINARY}/installer/public-gpg-keys/${key_file}"
-        local cache_path="$keys_cache_dir/${key_file}"
+    local key_url key_file cache_path download_path key_details new_fingerprints compare_status
+    while IFS= read -r key_url; do
+        key_file="${key_url##*/}"
+        cache_path="$keys_cache_dir/${key_file}"
         
         debug_log "Checking key: $key_file"
         
-        # Download key to cache
+        if ! download_path=$(mktemp "$keys_cache_dir/.key-download.XXXXXX" 2>>"$LOGFILE"); then
+            log_error "Failed to create temporary download file for: $key_file"
+            ((++failed_count))
+            continue
+        fi
+
         if curl --tlsv1.3 --fail --location --connect-timeout 10 --max-time 30 \
-            --silent -o "$cache_path" "$key_url" 2>/dev/null; then
+            --silent --show-error -o "$download_path" "$key_url" 2>>"$LOGFILE"; then
             
             debug_success "Downloaded: $key_file"
-            
-            # Extract fingerprint from downloaded key (without importing)
-            local new_fingerprint=$(gpg --with-colons --import-options show-only --import "$cache_path" 2>/dev/null | \
-                grep "^fpr:" | cut -d: -f10 | head -n1)
-            
-            if [[ -z "$new_fingerprint" ]]; then
-                log_warning "Could not extract fingerprint from $key_file"
-                ((++failed_count))
-                continue
-            fi
-            
-            debug_log "Key fingerprint: $new_fingerprint"
-            
-            # Check if already imported
-            if echo "$current_fingerprints" | grep -q "$new_fingerprint"; then
-                debug_log "Key already imported: $key_file"
-                ((++skipped_count))
-            else
-                # Import new key
-                if gpg --import "$cache_path" 2>&1 | tee -a "$LOGFILE" >/dev/null; then
-                    log_success "Imported new key: $key_file"
-                    ((++imported_count))
+
+            if [[ -f "$cache_path" ]]; then
+                if cmp -s "$download_path" "$cache_path"; then
+                    debug_log "Unchanged cached public key: $key_file"
+                    ((++skipped_count))
+                    rm -f "$download_path"
+                    continue
                 else
-                    log_error "Failed to import: $key_file"
-                    ((++failed_count))
+                    compare_status=$?
+                    if [[ $compare_status -ne 1 ]]; then
+                        log_error "Failed to compare cached public key: $key_file"
+                        ((++failed_count))
+                        rm -f "$download_path"
+                        continue
+                    fi
                 fi
             fi
+            
+            # Extract fingerprint from downloaded key (without importing)
+            if ! key_details=$(gpg --with-colons --import-options show-only --import "$download_path" 2>>"$LOGFILE"); then
+                log_warning "Skipping file that cannot be read as a public key: $key_file"
+                ((++failed_count))
+                rm -f "$download_path"
+                continue
+            fi
+
+            if [[ "$key_details" == sec:* || "$key_details" == *$'\nsec:'* ]]; then
+                log_error "Refusing to import private key file: $key_file"
+                ((++failed_count))
+                rm -f "$download_path"
+                continue
+            fi
+            new_fingerprints=$(printf '%s\n' "$key_details" | \
+                awk -F: '$1 == "pub" {primary = 1; next} primary && $1 == "fpr" {print $10; primary = 0}')
+            if [[ -z "$new_fingerprints" ]]; then
+                log_warning "No public key found in: $key_file"
+                ((++failed_count))
+                rm -f "$download_path"
+                continue
+            fi
+
+            # Changed content can update an existing key without changing its fingerprint.
+            if gpg --import "$download_path" 2>&1 | tee -a "$LOGFILE" >/dev/null; then
+                ((++imported_count))
+                if mv -f "$download_path" "$cache_path" 2>>"$LOGFILE"; then
+                    log_success "Imported and cached new or updated key: $key_file"
+                else
+                    log_error "Imported key but failed to update cache: $key_file"
+                    ((++failed_count))
+                fi
+            else
+                log_error "Failed to import: $key_file"
+                ((++failed_count))
+            fi
         else
-            # File doesn't exist on GitHub (not an error, just not available)
-            debug_log "Key not found on GitHub: $key_file (this is normal if not using this key)"
+            log_error "Failed to download public key file: $key_file"
+            ((++failed_count))
         fi
-    done
+        rm -f "$download_path"
+    done <<< "$key_urls"
     
     # Summary
     if [[ $imported_count -gt 0 ]] || [[ $failed_count -gt 0 ]]; then
         log "GPG Key Update Summary:"
-        log "  New keys imported: $imported_count"
-        log "  Already imported: $skipped_count"
+        log "  New or updated keys imported: $imported_count"
+        log "  Unchanged cached keys: $skipped_count"
         if [[ $failed_count -gt 0 ]]; then
             log_warning "  Failed imports: $failed_count"
         fi
@@ -259,7 +293,7 @@ check_and_import_new_keys() {
     fi
     
     debug_log "check_and_import_new_keys: Completed"
-    return 0
+    [[ $failed_count -eq 0 ]]
 }
 
 print_banner() {
