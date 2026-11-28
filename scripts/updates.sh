@@ -3,7 +3,7 @@
 # Pi-hole Update Manager
 # File: updates.sh
 # Created: 2020-07-25
-# Last Modified: 2026-11-27
+# Last Modified: 2026-11-28
 # Version: 2.1.1
 #
 # Description: Automated update manager for Pi-hole configurations
@@ -177,7 +177,10 @@ check_and_import_new_keys() {
     debug_log "check_and_import_new_keys: Starting"
     
     local keys_cache_dir="$CONFIG/public-gpg-keys"
-    mkdir -p "$keys_cache_dir"
+    if ! mkdir -p "$keys_cache_dir"; then
+        log_error "Failed to create public key directory: $keys_cache_dir"
+        return 1
+    fi
     
     debug_log "Fetching key list from GitHub..."
 
@@ -203,9 +206,12 @@ check_and_import_new_keys() {
     
     # Check each potential key file
     local key_url key_file cache_path download_path key_details new_fingerprints compare_status
+    local unchanged current_fingerprints fingerprint already_imported import_pending_path
     while IFS= read -r key_url; do
         key_file="${key_url##*/}"
         cache_path="$keys_cache_dir/${key_file}"
+        import_pending_path="$cache_path.import-pending"
+        unchanged=0
         
         debug_log "Checking key: $key_file"
         
@@ -222,10 +228,7 @@ check_and_import_new_keys() {
 
             if [[ -f "$cache_path" ]]; then
                 if cmp -s "$download_path" "$cache_path"; then
-                    debug_log "Unchanged cached public key: $key_file"
-                    ((++skipped_count))
-                    rm -f "$download_path"
-                    continue
+                    unchanged=1
                 else
                     compare_status=$?
                     if [[ $compare_status -ne 1 ]]; then
@@ -236,19 +239,31 @@ check_and_import_new_keys() {
                     fi
                 fi
             fi
+
+            if [[ $unchanged -eq 0 ]]; then
+                if ! mv -f "$download_path" "$cache_path" 2>>"$LOGFILE"; then
+                    log_error "Failed to save public key file to: $cache_path"
+                    ((++failed_count))
+                    rm -f "$download_path"
+                    continue
+                fi
+                log_success "Saved public key file: $cache_path"
+            fi
+            rm -f "$download_path"
             
             # Extract fingerprint from downloaded key (without importing)
-            if ! key_details=$(gpg --with-colons --import-options show-only --import "$download_path" 2>>"$LOGFILE"); then
-                log_warning "Skipping file that cannot be read as a public key: $key_file"
+            if key_details=$(gpg --with-colons --import-options show-only --import "$cache_path" 2>&1); then
+                debug_success "Inspected public key file: $key_file"
+            else
+                local inspection_status=$?
+                log_error "GPG inspection failed for $key_file (exit $inspection_status): $key_details"
                 ((++failed_count))
-                rm -f "$download_path"
                 continue
             fi
 
             if [[ "$key_details" == sec:* || "$key_details" == *$'\nsec:'* ]]; then
                 log_error "Refusing to import private key file: $key_file"
                 ((++failed_count))
-                rm -f "$download_path"
                 continue
             fi
             new_fingerprints=$(printf '%s\n' "$key_details" | \
@@ -256,19 +271,43 @@ check_and_import_new_keys() {
             if [[ -z "$new_fingerprints" ]]; then
                 log_warning "No public key found in: $key_file"
                 ((++failed_count))
-                rm -f "$download_path"
                 continue
             fi
 
+            if [[ $unchanged -eq 1 && ! -e "$import_pending_path" ]]; then
+                if ! current_fingerprints=$(gpg --with-colons --list-keys 2>&1); then
+                    log_error "Failed to read public keyring: $current_fingerprints"
+                    ((++failed_count))
+                    continue
+                fi
+                current_fingerprints=$(printf '%s\n' "$current_fingerprints" | awk -F: '$1 == "fpr" {print $10}')
+                already_imported=1
+                while IFS= read -r fingerprint; do
+                    if ! grep -Fxq "$fingerprint" <<< "$current_fingerprints"; then
+                        already_imported=0
+                        break
+                    fi
+                done <<< "$new_fingerprints"
+                if [[ $already_imported -eq 1 ]]; then
+                    debug_log "Unchanged public key already imported: $cache_path"
+                    ((++skipped_count))
+                    continue
+                fi
+            fi
+
             # Changed content can update an existing key without changing its fingerprint.
-            if gpg --import "$download_path" 2>&1 | tee -a "$LOGFILE" >/dev/null; then
+            if ! touch "$import_pending_path" 2>>"$LOGFILE"; then
+                log_error "Failed to record pending import for: $cache_path"
+                ((++failed_count))
+                continue
+            fi
+            if gpg --import "$cache_path" 2>&1 | tee -a "$LOGFILE"; then
                 ((++imported_count))
-                if mv -f "$download_path" "$cache_path" 2>>"$LOGFILE"; then
-                    log_success "Imported and cached new or updated key: $key_file"
-                else
-                    log_error "Imported key but failed to update cache: $key_file"
+                if ! rm -f "$import_pending_path" 2>>"$LOGFILE"; then
+                    log_error "Imported key but failed to clear pending import: $cache_path"
                     ((++failed_count))
                 fi
+                log_success "Imported public key file: $cache_path"
             else
                 log_error "Failed to import: $key_file"
                 ((++failed_count))
@@ -284,7 +323,7 @@ check_and_import_new_keys() {
     if [[ $imported_count -gt 0 ]] || [[ $failed_count -gt 0 ]]; then
         log "GPG Key Update Summary:"
         log "  New or updated keys imported: $imported_count"
-        log "  Unchanged cached keys: $skipped_count"
+        log "  Unchanged keys already imported: $skipped_count"
         if [[ $failed_count -gt 0 ]]; then
             log_warning "  Failed imports: $failed_count"
         fi
