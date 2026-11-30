@@ -3,8 +3,8 @@
 # Pi-hole + VPN Installer
 # File: install-pihole-vpn.sh
 # Created: 2025-12-07
-# Last Modified: 2025-12-07
-# Version: 1.0.0
+# Last Modified: 2026-11-30
+# Version: 1.0.1
 #
 # Description: Automated installer for Pi-hole with WireGuard VPN
 #              Supports Raspberry Pi and Ubuntu Server (Azure)
@@ -17,25 +17,17 @@
 # - Progressive Fail2Ban banning (25min → 7day → permanent)
 # - All cron jobs run as root (system-level maintenance)
 #
-# Following Universal Constants:
-# - UC-001: Code clarity over cleverness
-# - UC-002: Meaningful naming conventions
-# - UC-003: ISO 8601 date format
-# - UC-004: Professional communication
-#
 # Usage: sudo bash install-pihole-vpn.sh [OPTIONS]
 #        Options: --debug, --config=FILE, --repair
 #
 
-# Note: Using 'set -eu' instead of 'set -euo pipefail' to allow interactive
-# prompts when script is piped from curl (one-line installation)
-set -eu
+set -Eeuo pipefail
 
 # ============================================================================
 # GLOBAL VARIABLES
 # ============================================================================
 
-VERSION="1.0.0"
+VERSION="1.0.1"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_FILE="${SCRIPT_DIR}/installer.conf"
 DEBUG_MODE=false
@@ -174,6 +166,10 @@ wait_for_user() {
 
 mark_step_complete() {
     local step="$1"
+    if (( ${#ERRORS[@]} > 0 )); then
+        log_error "Refusing to mark ${step} complete after an installation error"
+        return 1
+    fi
     echo "${step}" >> "${STATE_FILE}"
     debug_log "Marked step complete: ${step}"
 }
@@ -669,56 +665,37 @@ install_dependencies() {
 # ============================================================================
 
 generate_gpg_key() {
-    log_info "Generating GPG key for this server..."
-    
-    local hostname=$(hostname)
-    local key_name="Pi-hole Server ${hostname}"
-    
-    # Generate key non-interactively
-    cat > "${PATH_TEMP}/gpg-gen-key.conf" <<EOF
-Key-Type: RSA
-Key-Length: 4096
-Subkey-Type: RSA
-Subkey-Length: 4096
-Name-Real: ${key_name}
-Expire-Date: 2y
-%no-protection
-%commit
-EOF
-
-    debug_log "Generating GPG key with config:"
-    debug_log "$(cat ${PATH_TEMP}/gpg-gen-key.conf)"
-    
-    if gpg --batch --generate-key "${PATH_TEMP}/gpg-gen-key.conf" 2>&1 | tee -a "${LOG_FILE}"; then
-        log_success "GPG key generated successfully"
-        
-        # Export public key
-        local key_id=$(gpg --list-keys --with-colons | grep "^fpr" | head -n1 | cut -d: -f10)
-        local export_path="${PATH_FINISHED}/server-public-key.gpg"
-        
-        if gpg --armor --export "${key_id}" > "${export_path}"; then
-            log_success "Public key exported to: ${export_path}"
-            echo ""
-            echo -e "${COLOR_GREEN}╔══════════════════════════════════════════════════════════════╗${COLOR_RESET}"
-            echo -e "${COLOR_GREEN}║           GPG PUBLIC KEY EXPORTED                            ║${COLOR_RESET}"
-            echo -e "${COLOR_GREEN}╚══════════════════════════════════════════════════════════════╝${COLOR_RESET}"
-            echo ""
-            echo "Your server's public GPG key has been exported to:"
-            echo "  ${export_path}"
-            echo ""
-            echo "Share this public key with anyone who needs to encrypt files"
-            echo "for this server."
-            echo ""
-            sleep 3
-        else
-            log_warning "Failed to export public key"
+    log_info "Configuring the server's passphrase-protected GPG key..."
+    local helper="${PATH_FINISHED}/gpg-credentials.sh" helper_temp name mode
+    for name in gpg-credentials.sh gpg-rotate.sh; do
+        mode=755
+        [[ "$name" != gpg-credentials.sh ]] || mode=644
+        helper_temp=$(mktemp "${PATH_FINISHED}/.gpg-support.XXXXXX") || return 1
+        if [[ -f "${SCRIPT_DIR}/../scripts/$name" ]]; then
+            if ! cp "${SCRIPT_DIR}/../scripts/$name" "$helper_temp"; then
+                rm -f "$helper_temp"
+                log_error "Failed to copy $name"
+                return 1
+            fi
+        elif ! curl --tlsv1.3 -f -o "$helper_temp" "${GITHUB_RAW_MASTER}/scripts/$name"; then
+            rm -f "$helper_temp"
+            log_error "Failed to download $name"
+            return 1
         fi
-    else
-        log_error "Failed to generate GPG key"
+        if [[ -L "${PATH_FINISHED}/$name" ]] || ! bash -n "$helper_temp" ||
+           ! install -o root -g root -m "$mode" "$helper_temp" "${PATH_FINISHED}/$name"; then
+            rm -f "$helper_temp"
+            log_error "Failed to install $name"
+            return 1
+        fi
+        rm -f "$helper_temp"
+    done
+    source "$helper" || return 1
+    if ! gpg_credentials_setup "${PATH_FINISHED}/server-public-key.gpg"; then
+        log_error "Protected GPG setup failed; installation stopped before scheduling updates"
         return 1
     fi
-    
-    rm -f "${PATH_TEMP}/gpg-gen-key.conf"
+    log_success "Protected GPG key verified; share only ${PATH_FINISHED}/server-public-key.gpg"
 }
 
 download_public_gpg_keys() {
@@ -1109,43 +1086,58 @@ EOFSCRIPT
 
 install_update_scripts() {
     log_info "Installing optimized update scripts..."
-    
     local repo_base="https://raw.githubusercontent.com/IcedComputer/Personal_Contained_Pihole/master"
-    
-    # Download updates.sh
-    if curl --tlsv1.3 -f -o "${PATH_FINISHED}/updates.sh" \
-        "${repo_base}/scripts/updates.sh"; then
-        chmod +x "${PATH_FINISHED}/updates.sh"
-        log_success "Downloaded updates.sh"
-    else
-        log_error "Failed to download updates.sh"
-        return 1
-    fi
-    
-    # Download refresh.sh
-    if curl --tlsv1.3 -f -o "${PATH_FINISHED}/refresh.sh" \
-        "${repo_base}/scripts/refresh.sh"; then
-        chmod +x "${PATH_FINISHED}/refresh.sh"
-        log_success "Downloaded refresh.sh"
-    else
-        log_error "Failed to download refresh.sh"
-        return 1
-    fi
-    
-    # Download Research.sh
-    if curl --tlsv1.3 -f -o "${PATH_FINISHED}/Research.sh" \
-        "${repo_base}/scripts/Research.sh"; then
-        chmod +x "${PATH_FINISHED}/Research.sh"
-        log_success "Downloaded Research.sh"
-    else
-        log_warning "Failed to download Research.sh (optional)"
-    fi
+    local name temporary
+    for name in updates.sh refresh.sh Research.sh; do
+        temporary=$(mktemp "${PATH_FINISHED}/.${name}.XXXXXX")
+        if ! curl --tlsv1.3 --fail --location --connect-timeout 10 --max-time 60 \
+             -o "$temporary" "${repo_base}/scripts/$name" ||
+           [[ ! -s "$temporary" ]] || ! bash -n "$temporary"; then
+            rm -f "$temporary"
+            log_error "Failed to download and validate $name; existing script retained"
+            return 1
+        fi
+        chmod 755 "$temporary"
+        mv -f "$temporary" "${PATH_FINISHED}/$name"
+        log_success "Installed validated $name"
+    done
     
     # Test the update script
     if bash "${PATH_FINISHED}/updates.sh" --help >/dev/null 2>&1; then
         log_success "Update script validated"
     else
         log_warning "Update script may have issues"
+    fi
+}
+
+migrate_refresh_cron_jobs() {
+    local current_cron updated_cron
+    if ! current_cron=$(crontab -l); then
+        log_error "Cannot read root crontab to verify script refresh jobs"
+        return 1
+    fi
+    if ! updated_cron=$(awk -v old="${PATH_FINISHED}/updates.sh" -v new="${PATH_FINISHED}/refresh.sh" '
+        /^[[:space:]]*#/ { print; next }
+        {
+            command = ($1 ~ /^@/ ? 2 : 6)
+            if ($command == "bash" || $command == "/bin/bash" || $command == "/usr/bin/bash") command++
+            if ($command == old && $(command+1) == "refresh") {
+                $command = new
+                for (i=command+1; i<NF; i++) $i = $(i+1)
+                NF--
+            }
+            print
+        }
+    ' <<< "$current_cron"); then
+        log_error "Failed to migrate script refresh cron entries"
+        return 1
+    fi
+    if [[ "$updated_cron" != "$current_cron" ]]; then
+        if ! printf '%s\n' "$updated_cron" | crontab -; then
+            log_error "Failed to save migrated script refresh cron entries"
+            return 1
+        fi
+        log_success "Migrated existing script refresh jobs to ${PATH_FINISHED}/refresh.sh"
     fi
 }
 
@@ -1196,7 +1188,7 @@ setup_cron_jobs() {
     local refresh_hour=$((refresh_total_minutes / 60))
     local refresh_minute=$((refresh_total_minutes % 60))
     
-    log_info "refresh (gravity update) scheduled at: $(printf "%02d:%02d" ${refresh_hour} ${refresh_minute})"
+    log_info "Script refresh scheduled at: $(printf "%02d:%02d" ${refresh_hour} ${refresh_minute})"
     
     # Calculate reboot time (45 minutes after purge-and-update)
     local reboot_total_minutes=$((purge_total_minutes + 45))
@@ -1207,15 +1199,18 @@ setup_cron_jobs() {
     log_info "daily reboot scheduled at: $(printf "%02d:%02d" ${reboot_hour} ${reboot_minute})"
     
     # Add cron jobs
-    (
+    if ! (
         crontab -l 2>/dev/null
         echo "# Pi-hole automated updates (installed $(date --iso-8601))"
         echo "${purge_minute} ${purge_hour} * * * bash ${PATH_FINISHED}/updates.sh purge-and-update >> /var/log/pihole-purge-update.log 2>&1"
         echo "${allow_minute1} ${allow_hour1} * * * bash ${PATH_FINISHED}/updates.sh allow-update >> /var/log/pihole-allow-update.log 2>&1"
         echo "${allow_minute2} ${allow_hour2} * * * bash ${PATH_FINISHED}/updates.sh allow-update >> /var/log/pihole-allow-update.log 2>&1"
-        echo "${refresh_minute} ${refresh_hour} * * * bash ${PATH_FINISHED}/updates.sh refresh >> /var/log/pihole-refresh.log 2>&1"
+        echo "${refresh_minute} ${refresh_hour} * * * bash ${PATH_FINISHED}/refresh.sh >> /var/log/pihole-refresh.log 2>&1"
         echo "${reboot_minute} ${reboot_hour} * * * /sbin/reboot >> /var/log/pihole-reboot.log 2>&1"
-    ) | crontab -
+    ) | crontab -; then
+        log_error "Failed to install cron jobs"
+        return 1
+    fi
     
     log_success "Cron jobs configured successfully"
     
@@ -1225,7 +1220,7 @@ setup_cron_jobs() {
     echo "║               SCHEDULED UPDATE TIMES                         ║"
     echo "╚══════════════════════════════════════════════════════════════╝"
     echo ""
-    printf "  Gravity Refresh:    %02d:%02d daily\n" ${refresh_hour} ${refresh_minute}
+    printf "  Script Refresh:     %02d:%02d daily\n" ${refresh_hour} ${refresh_minute}
     printf "  Full Purge+Update:  %02d:%02d daily\n" ${purge_hour} ${purge_minute}
     printf "  Allow List Update:  %02d:%02d, %02d:%02d daily\n" \
         ${allow_hour1} ${allow_minute1} ${allow_hour2} ${allow_minute2}
@@ -1239,6 +1234,46 @@ setup_cron_jobs() {
 # ============================================================================
 # WIREGUARD VPN INSTALLATION
 # ============================================================================
+
+configure_wireguard_forwarding() {
+    local sysctl_dir="/etc/sysctl.d"
+    local sysctl_file="${sysctl_dir}/99-z-pihole-wireguard.conf"
+    local temp_file forwarding settings=$'net.ipv4.ip_forward = 1\n'
+    if [[ -L "$sysctl_dir" || -L "$sysctl_file" ||
+          ( -e "$sysctl_file" && ! -f "$sysctl_file" ) ]]; then
+        log_error "Refusing unsafe WireGuard sysctl configuration paths"
+        return 1
+    fi
+    if ! install -d -o root -g root -m 755 "$sysctl_dir"; then
+        log_error "Cannot prepare the sysctl configuration directory"
+        return 1
+    fi
+    # Preserve IPv6 forwarding where supported without breaking IPv4-only kernels.
+    if [[ -f /proc/sys/net/ipv6/conf/all/forwarding ]]; then
+        settings+=$'net.ipv6.conf.all.forwarding = 1\n'
+    fi
+    temp_file=$(mktemp "${sysctl_file}.tmp.XXXXXX") || {
+        log_error "Cannot stage WireGuard forwarding configuration"
+        return 1
+    }
+    if ! printf '# Managed by the Pi-hole WireGuard installer\n%s' "$settings" > "$temp_file" ||
+       ! chown root:root "$temp_file" ||
+       ! chmod 644 "$temp_file" ||
+       ! mv "$temp_file" "$sysctl_file"; then
+        rm -f "$temp_file"
+        log_error "Failed to save persistent WireGuard forwarding configuration"
+        return 1
+    fi
+    if ! sysctl --load "$sysctl_file"; then
+        log_error "WireGuard forwarding configuration saved, but applying it failed"
+        return 1
+    fi
+    if ! forwarding=$(sysctl -n net.ipv4.ip_forward) || [[ "$forwarding" != 1 ]]; then
+        log_error "IPv4 forwarding is not enabled after applying $sysctl_file"
+        return 1
+    fi
+    log_success "IPv4 forwarding enabled and persisted in $sysctl_file"
+}
 
 install_wireguard() {
     if [[ "${INSTALL_VPN}" != "yes" ]]; then
@@ -1317,20 +1352,7 @@ EOF
     
     log_success "Server configuration created"
     
-    # Enable IP forwarding
-    log_info "Enabling IP forwarding..."
-    
-    if ! grep -q "^net.ipv4.ip_forward=1" /etc/sysctl.conf; then
-        echo "net.ipv4.ip_forward=1" >> /etc/sysctl.conf
-    fi
-    
-    if ! grep -q "^net.ipv6.conf.all.forwarding=1" /etc/sysctl.conf; then
-        echo "net.ipv6.conf.all.forwarding=1" >> /etc/sysctl.conf
-    fi
-    
-    sysctl -p >/dev/null 2>&1
-    
-    log_success "IP forwarding enabled"
+    configure_wireguard_forwarding || return 1
     
     # Enable and start WireGuard
     log_info "Starting WireGuard service..."
@@ -1750,6 +1772,7 @@ parse_arguments() {
 }
 
 main() {
+    trap 'status=$?; printf "Installation failed (exit %s) at line %s. Completed-step state retained at %s.\n" "$status" "$LINENO" "$STATE_FILE" >&2; exit "$status"' ERR
     # Initialize
     show_header
     parse_arguments "$@"
@@ -1790,19 +1813,23 @@ main() {
     log_info "=== PHASE 1: System Preparation ==="
     
     if ! skip_if_complete "directories" "directory creation"; then
-        create_directories && mark_step_complete "directories"
+        create_directories
+        mark_step_complete "directories"
     fi
     
     if ! skip_if_complete "config_files" "configuration file generation"; then
-        create_config_files && mark_step_complete "config_files"
+        create_config_files
+        mark_step_complete "config_files"
     fi
     
     if ! skip_if_complete "system_update" "system update"; then
-        system_update && mark_step_complete "system_update"
+        system_update
+        mark_step_complete "system_update"
     fi
     
     if ! skip_if_complete "dependencies" "dependency installation"; then
-        install_dependencies && mark_step_complete "dependencies"
+        install_dependencies
+        mark_step_complete "dependencies"
     fi
     
     wait_for_user "System Preparation (updates & dependencies)" "System updates and dependencies installed. Ready to proceed?"
@@ -1813,16 +1840,19 @@ main() {
     log_info "=== PHASE 2: Security Configuration ==="
     
     if ! skip_if_complete "unattended_upgrades" "unattended upgrades"; then
-        setup_unattended_upgrades && mark_step_complete "unattended_upgrades"
+        setup_unattended_upgrades
+        mark_step_complete "unattended_upgrades"
     fi
     
     if ! skip_if_complete "fail2ban" "Fail2Ban setup"; then
-        setup_fail2ban && mark_step_complete "fail2ban"
+        setup_fail2ban
+        mark_step_complete "fail2ban"
     fi
     
     # SSH Hardening (before MFA so user can still login)
     if ! skip_if_complete "ssh_hardening" "SSH hardening"; then
-        harden_ssh && mark_step_complete "ssh_hardening"
+        harden_ssh
+        mark_step_complete "ssh_hardening"
     fi
     
     wait_for_user "Security Configuration (Fail2Ban, SSH)" "Security hardening complete. Ready to proceed?"
@@ -1833,15 +1863,19 @@ main() {
     log_info "=== PHASE 3: GPG Key Setup ==="
     
     if ! skip_if_complete "gpg_download" "GPG public key download"; then
-        download_public_gpg_keys && mark_step_complete "gpg_download"
+        download_public_gpg_keys
+        mark_step_complete "gpg_download"
     fi
     
-    if ! skip_if_complete "gpg_key" "GPG key generation"; then
-        generate_gpg_key && mark_step_complete "gpg_key"
+    # Validate protected state even on repairs of older, unprotected installs.
+    generate_gpg_key || return 1
+    if ! is_step_complete "gpg_protected_key"; then
+        mark_step_complete "gpg_protected_key"
     fi
     
     if ! skip_if_complete "gpg_import" "GPG key import"; then
-        import_gpg_keys && mark_step_complete "gpg_import"
+        import_gpg_keys
+        mark_step_complete "gpg_import"
     fi
     
     wait_for_user "GPG Key Setup" "GPG keys configured. Ready to install Pi-hole?"
@@ -1876,7 +1910,8 @@ main() {
     log_info "=== PHASE 5: Unbound DNS Resolver ==="
     
     if ! skip_if_complete "dns_provider" "DNS provider setup"; then
-        install_unbound && mark_step_complete "dns_provider"
+        install_unbound
+        mark_step_complete "dns_provider"
     fi
     
     wait_for_user "Unbound DNS Resolver" "Unbound installed and configured. Ready to proceed?"
@@ -1887,12 +1922,15 @@ main() {
     log_info "=== PHASE 6: Update Scripts & Cron Jobs ==="
     
     if ! skip_if_complete "update_scripts" "update scripts installation"; then
-        install_update_scripts && mark_step_complete "update_scripts"
+        install_update_scripts
+        mark_step_complete "update_scripts"
     fi
     
     if ! skip_if_complete "cron_jobs" "cron job setup"; then
-        setup_cron_jobs && mark_step_complete "cron_jobs"
+        setup_cron_jobs || return 1
+        mark_step_complete "cron_jobs"
     fi
+    migrate_refresh_cron_jobs || return 1
     
     wait_for_user "Update Scripts & Cron Jobs" "Scripts and cron jobs configured. Ready to proceed?"
     
@@ -1903,7 +1941,10 @@ main() {
         log_info "=== PHASE 7: WireGuard VPN ==="
         
         if ! skip_if_complete "wireguard" "WireGuard VPN"; then
-            install_wireguard && mark_step_complete "wireguard"
+            install_wireguard || return 1
+            mark_step_complete "wireguard"
+        else
+            configure_wireguard_forwarding || return 1
         fi
         
         wait_for_user "WireGuard VPN" "WireGuard VPN installed. Ready to proceed?"
@@ -1917,16 +1958,19 @@ main() {
     log_info "=== PHASE 8: Finalization ==="
     
     if ! skip_if_complete "dns_config" "server DNS configuration"; then
-        configure_server_dns && mark_step_complete "dns_config"
+        configure_server_dns
+        mark_step_complete "dns_config"
     fi
     
     # MFA Setup (at the very end, requires user action)
     if ! skip_if_complete "mfa" "MFA setup"; then
-        setup_mfa && mark_step_complete "mfa"
+        setup_mfa
+        mark_step_complete "mfa"
     fi
     
     if ! skip_if_complete "cleanup" "cleanup"; then
-        cleanup_installation && mark_step_complete "cleanup"
+        cleanup_installation
+        mark_step_complete "cleanup"
     fi
     
     # Summary
@@ -1934,7 +1978,11 @@ main() {
     log "Installation completed: $(date --iso-8601=seconds)"
     log "========================================"
     
-    # Clean up state file on successful completion
+    if (( ${#ERRORS[@]} > 0 )); then
+        show_summary_report
+        return 1
+    fi
+    # Clean up state file only on successful completion.
     rm -f "${STATE_FILE}"
     
     show_summary_report

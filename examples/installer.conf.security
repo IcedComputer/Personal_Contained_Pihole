@@ -2,6 +2,9 @@
 # Pi-hole + VPN Installer Configuration Example: Security Only
 # File: installer.conf.security
 # Category: Example Configuration
+# Created: 2025-12-07
+# Last Modified: 2026-11-30
+# Version: 1.0.1
 # 
 # Description:
 #   Security-focused profile with malware, phishing, and basic tracking protection.

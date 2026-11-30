@@ -2,6 +2,9 @@
 # Pi-hole Cron Jobs Example
 # File: cron.example
 # Category: Example Configuration
+# Created: 2025-12-07
+# Last Modified: 2026-11-30
+# Version: 1.0.1
 # 
 # Description:
 #   Example cron jobs for Pi-hole automated maintenance.

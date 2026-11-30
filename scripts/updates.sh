@@ -3,28 +3,22 @@
 # Pi-hole Update Manager
 # File: updates.sh
 # Created: 2020-07-25
-# Last Modified: 2026-11-28
-# Version: 2.1.1
+# Last Modified: 2026-11-30
+# Version: 2.1.2
 #
 # Description: Automated update manager for Pi-hole configurations
 #              Downloads and deploys adlists, regex rules, allow/block lists
 #              Supports Pi-hole v6 with GPG encryption
 #
-# Following Universal Constants:
-# - UC-001: Code clarity over cleverness
-# - UC-002: Meaningful naming conventions
-# - UC-003: ISO 8601 date format
-# - UC-004: Professional communication
-#
 # Usage: sudo bash updates.sh [COMMAND] [OPTIONS]
 #
 # Commands:
 #   refresh              Update all script files from repository
-#   full-update          Complete system and Pi-hole update (default)
+#   full-update          Update system packages, scripts, and lists (default)
 #   allow-update         Update only allow/whitelist configurations
 #   block-regex-update   Update only regex block lists
 #   quick-update         Update Pi-hole configs without system upgrade
-#   purge-and-update     Clear all Pi-hole lists and rebuild from scratch
+#   purge-and-update     Back up and replace lists in one database transaction
 #   help                 Show detailed help message
 #
 # Options:
@@ -109,7 +103,7 @@ log_warning() {
 }
 
 verbose_log() {
-    [[ $VERBOSE -eq 1 ]] && log "$*"
+    if [[ $VERBOSE -eq 1 ]]; then log "$*"; fi
 }
 
 debug_log() {
@@ -144,6 +138,30 @@ check_network() {
     return 0
 }
 
+load_gpg_credentials() {
+    if ! declare -F gpg_decrypt_managed_file >/dev/null; then
+        if [[ ! -f "$FINISHED/gpg-credentials.sh" || -L "$FINISHED/gpg-credentials.sh" ]] ||
+           ! source "$FINISHED/gpg-credentials.sh"; then
+            log_error "Managed GPG storage exists, but credential support is missing or unsafe; repair the installation"
+            return 1
+        fi
+    fi
+    if ! declare -F gpg_decrypt_managed_file >/dev/null; then
+        log_error "GPG credential support is outdated; install the matching gpg-credentials.sh"
+        return 1
+    fi
+}
+
+decrypt_gpg_file() {
+    if [[ -e /var/lib/pihole-gpg || -L /var/lib/pihole-gpg ]]; then
+        load_gpg_credentials || return 1
+        gpg_decrypt_managed_file "$1"
+    else
+        # Preserve existing keyrings until protected setup is explicitly performed.
+        gpg --batch --yes --decrypt "$1"
+    fi
+}
+
 check_gpg_keys() {
     debug_log "Checking GPG configuration..."
     
@@ -151,6 +169,13 @@ check_gpg_keys() {
         log "ERROR: GPG is not installed"
         log "ERROR: Install with: apt-get install gnupg"
         return 1
+    fi
+    if [[ -e /var/lib/pihole-gpg || -L /var/lib/pihole-gpg ]]; then
+        load_gpg_credentials || return 1
+        if ! gpg_credentials_check; then
+            log_error "Protected GPG credential/key validation failed; refusing encrypted-list updates"
+            return 1
+        fi
     fi
     
     local key_count
@@ -360,7 +385,7 @@ print_banner() {
 
 show_error_summary() {
     local total_errors=0
-    ((total_errors = ${#DOWNLOAD_ERRORS[@]} + ${#GPG_ERRORS[@]} + ${#SQL_ERRORS[@]} + ${#DEPLOY_ERRORS[@]}))
+    total_errors=$((${#DOWNLOAD_ERRORS[@]} + ${#GPG_ERRORS[@]} + ${#SQL_ERRORS[@]} + ${#DEPLOY_ERRORS[@]}))
     
     if [[ $total_errors -eq 0 ]]; then
         print_banner green "✓ Update Completed Successfully - No Errors"
@@ -426,7 +451,12 @@ download_file() {
     local url="$1"
     local output="$2"
     local retries=3
-    local error_log="$TEMPDIR/curl_error_$$.log"
+    local error_log staging
+    error_log=$(mktemp "$TEMPDIR/curl-error.XXXXXX") || return 1
+    staging=$(mktemp "${output}.part.XXXXXX") || {
+        rm -f "$error_log"
+        return 1
+    }
     
     debug_log "Starting download: $url"
     debug_log "Output destination: $output"
@@ -436,7 +466,13 @@ download_file() {
         debug_log "Download attempt $i of $retries for: $url"
         
         if curl --tlsv1.3 --fail --location --connect-timeout 10 --max-time 60 \
-            --show-error --silent -o "$output" "$url" 2>"$error_log"; then
+            --show-error --silent -o "$staging" "$url" 2>"$error_log"; then
+            if [[ ! -s "$staging" ]] || ! mv -f "$staging" "$output"; then
+                log_error "Cannot publish non-empty download: $output"
+                DOWNLOAD_ERRORS+=("DOWNLOAD FAILED: $url")
+                rm -f "$staging" "$error_log"
+                return 1
+            fi
             verbose_log "Downloaded: $url -> $output"
             debug_success "Downloaded: $url ($(stat -c%s "$output" 2>/dev/null || echo 'unknown') bytes)"
             rm -f "$error_log"
@@ -460,6 +496,7 @@ download_file() {
     
     # Track error globally
     DOWNLOAD_ERRORS+=("DOWNLOAD FAILED: $url")
+    rm -f "$staging"
     
     return 1
 }
@@ -467,10 +504,14 @@ download_file() {
 download_gpg_file() {
     local url="$1"
     local output_base="$2"
-    local gpg_error="$TEMPDIR/gpg_error_$$.log"
+    local gpg_error
+    gpg_error=$(mktemp "$TEMPDIR/gpg-error.XXXXXX") || return 1
     
     debug_log "Downloading GPG file: $url"
-    download_file "$url" "${output_base}.gpg" || return 1
+    download_file "$url" "${output_base}.gpg" || {
+        rm -f "$gpg_error"
+        return 1
+    }
     
     # Check if GPG file was actually downloaded and has content
     if [[ ! -f "${output_base}.gpg" ]]; then
@@ -487,9 +528,10 @@ download_gpg_file() {
     fi
     
     debug_log "Decrypting: ${output_base}.gpg"
-    debug_log "GPG command: gpg --batch --yes --decrypt ${output_base}.gpg"
+    debug_log "Decrypting with the configured server credential (when installed)"
     
-    if ! gpg --batch --yes --decrypt "${output_base}.gpg" > "$output_base" 2>"$gpg_error"; then
+    if ! (umask 077; decrypt_gpg_file "${output_base}.gpg" > "$output_base" 2>"$gpg_error"); then
+        rm -f "$output_base"
         log_error "Failed to decrypt ${output_base}.gpg"
         log_error "GPG file size: $gpg_size bytes"
         if [[ -f "$gpg_error" ]]; then
@@ -521,8 +563,11 @@ download_gpg_file() {
         return 1
     fi
     
-    sed -i -e "s/\r//g" "$output_base"
-    rm -f "${output_base}.gpg" "$gpg_error"
+    if ! sed -i -e "s/\r//g" "$output_base" ||
+       ! rm -f "${output_base}.gpg" "$gpg_error"; then
+        GPG_ERRORS+=("DECRYPTED FILE PROCESSING FAILED: $output_base")
+        return 1
+    fi
     verbose_log "Decrypted and cleaned: $output_base"
     debug_success "Decrypted: $output_base ($decrypted_size bytes)"
 }
@@ -550,6 +595,7 @@ parallel_download() {
             IFS='|' read -r failed_url failed_output <<< "${pid_urls[$pid]}"
             log_error "Download failed for URL: $failed_url"
             log_error "Expected output: $failed_output"
+            DOWNLOAD_ERRORS+=("DOWNLOAD FAILED: $failed_url")
             ((++failed))
         fi
     done
@@ -583,6 +629,7 @@ parallel_download() {
 #   $6 mode       Optional: "ignore" (default) -> INSERT OR IGNORE,
 #                            "replace"          -> INSERT OR REPLACE,
 #                            "plain"            -> INSERT
+#   $7 clear      Optional: true to replace the target inside the transaction
 #
 # Returns 0 on success, 1 on failure. Removes its own scratch SQL/err files.
 _sqlite_csv_import() {
@@ -592,6 +639,7 @@ _sqlite_csv_import() {
     local temp_def="$4"
     local label="$5"
     local mode="${6:-ignore}"
+    local clear_table="${7:-false}"
     local insert_kw="INSERT OR IGNORE"
 
     case "$mode" in
@@ -618,19 +666,31 @@ _sqlite_csv_import() {
 
     local sql_file="${csv_file%.csv}.sql"
     local sql_error="${csv_file%.csv}.err"
+    if [[ -n "${DATABASE_SQL_FILE:-}" ]]; then
+        local snapshot
+        snapshot=$(mktemp "${DATABASE_SQL_FILE%/*}/rows.XXXXXX") || return 1
+        cp "$csv_file" "$snapshot" || return 1
+        csv_file="$snapshot"
+        sql_file="$DATABASE_SQL_FILE"
+    else
+        printf '.bail on\n.timeout 10000\nBEGIN IMMEDIATE;\n' > "$sql_file" || return 1
+    fi
 
     {
         printf 'CREATE TEMP TABLE _import_stage (%s);\n' "$temp_def"
         printf '.mode csv\n'
         printf ".import '%s' _import_stage\n" "$csv_file"
-        printf 'BEGIN TRANSACTION;\n'
+        if [[ "$clear_table" == true ]]; then printf 'DELETE FROM %s;\n' "$target"; fi
         printf '%s INTO %s (%s) SELECT %s FROM _import_stage;\n' \
             "$insert_kw" "$target" "$cols" "$cols"
-        printf 'COMMIT;\n'
-    } > "$sql_file"
+        printf 'DROP TABLE _import_stage;\n'
+    } >> "$sql_file" || return 1
+    if [[ -n "${DATABASE_SQL_FILE:-}" ]]; then return 0; fi
+    printf 'COMMIT;\n' >> "$sql_file" || return 1
     if ! sqlite3 "$GRAVITY_DB" < "$sql_file" 2>"$sql_error"; then
         log "ERROR: Failed bulk-import for $label"
         [[ -s "$sql_error" ]] && log "ERROR: SQL error: $(cat "$sql_error")"
+        SQL_ERRORS+=("DATABASE IMPORT FAILED: $label")
         rm -f "$sql_file" "$sql_error"
         return 1
     fi
@@ -717,38 +777,23 @@ _filter_and_sort() {
         /#/ { next }
         /^[[:space:]]*$/ { next }
         { print }
-    ' "$in_file" 2>/dev/null | sort -u -f > "$out_file"
+    ' "$in_file" | sort -u -f > "$out_file"
 }
 
 # Concatenate every file in $1 (a directory, maxdepth 1) matching $2 (a glob)
 # into $3, optionally excluding glob $4. Equivalent to:
 #   while read -d '' f; do cat "$f" >> "$3"; done < <(find ... -print0)
 # but uses one `find -exec cat {} +` instead of one fork per file.
-# In DEBUG mode, falls back to the per-file loop so the existing
-# "Processing: <file>" debug lines are preserved. Output ordering after
-# `sort -u -f` is identical either way.
 _concat_matching() {
     local dir="$1" glob="$2" out="$3" exclude_glob="${4:-}"
-    : > "$out"
-    if (( DEBUG )); then
-        local file
-        while IFS= read -r -d '' file; do
-            if [[ -n "$exclude_glob" && "$file" == $exclude_glob ]]; then
-                continue
-            fi
-            if [[ -f "$file" && -s "$file" ]]; then
-                debug_log "_concat_matching: Processing: $file"
-                cat "$file" >> "$out" 2>/dev/null
-            fi
-        done < <(find "$dir" -maxdepth 1 -name "$glob" -print0 2>/dev/null)
-    else
-        if [[ -n "$exclude_glob" ]]; then
-            find "$dir" -maxdepth 1 -name "$glob" ! -name "${exclude_glob##*/}" \
-                -exec cat {} + >> "$out" 2>/dev/null || true
-        else
-            find "$dir" -maxdepth 1 -name "$glob" \
-                -exec cat {} + >> "$out" 2>/dev/null || true
-        fi
+    local -a args=("$dir" -maxdepth 1 -name "$glob")
+    if [[ -n "$exclude_glob" ]]; then
+        args+=(! -name "${exclude_glob##*/}")
+    fi
+    debug_log "_concat_matching: Reading $glob in $dir"
+    if ! find "${args[@]}" -exec cat {} + > "$out"; then
+        log_error "Failed to assemble $glob from $dir"
+        return 1
     fi
 }
 
@@ -782,16 +827,16 @@ update_allow_regex_v6() {
     # Type 2 = regex whitelist, enabled = 1. Use awk fast-path; fall back to
     # the bash loop only when verbose logging needs per-line emission.
     if (( VERBOSE )); then
-        : > "$csv_file"
+        : > "$csv_file" || return 1
         while IFS= read -r pattern || [[ -n "$pattern" ]]; do
             [[ -z "$pattern" ]] && continue
-            _csv_append_row "$csv_file" "2" "$pattern" "1"
+            _csv_append_row "$csv_file" "2" "$pattern" "1" || return 1
             ((++count))
             verbose_log "Queued allow regex: $pattern"
-        done < "$file"
+        done < "$file" || return 1
     else
-        _csv_stage_constcols "$file" "$csv_file" "2" "1"
-        count=$(wc -l < "$csv_file" 2>/dev/null | tr -d ' ')
+        _csv_stage_constcols "$file" "$csv_file" "2" "1" || return 1
+        count=$(wc -l < "$csv_file" | tr -d ' ') || return 1
         count=${count:-0}
     fi
     
@@ -809,7 +854,7 @@ update_allow_regex_v6() {
     fi
     
     rm -f "$csv_file"
-    log_success "Added $count allow regex patterns via direct SQL (fast)"
+    log "Prepared $count allow regex patterns"
     debug_success "update_allow_regex_v6: Completed successfully"
     print_banner yellow "Completed Allow Regex List"
 }
@@ -853,16 +898,16 @@ update_allow_v6() {
         while IFS= read -r domain || [[ -n "$domain" ]]; do
             [[ -z "$domain" ]] && continue
             # Type 0 = exact allowlist, enabled = 1
-            _csv_append_row "$csv_file" "0" "$domain" "1"
+            _csv_append_row "$csv_file" "0" "$domain" "1" || return 1
             ((++count))
             verbose_log "Queued allow domain: $domain"
-        done < "$file"
+        done < "$file" || return 1
     else
         _csv_stage_constcols "$file" "$csv_file" "0" "1" || {
             log "ERROR: Failed to stage CSV: $csv_file"
             return 1
         }
-        count=$(wc -l < "$csv_file" 2>/dev/null | tr -d ' ')
+        count=$(wc -l < "$csv_file" | tr -d ' ') || return 1
         count=${count:-0}
     fi
     
@@ -884,7 +929,7 @@ update_allow_v6() {
     fi
     
     rm -f "$csv_file"
-    log_success "Added $count allow domains via direct SQL (fast)"
+    log "Prepared $count allow domains"
     debug_success "update_allow_v6: Completed successfully"
     print_banner yellow "Completed Allow List"
 }
@@ -912,16 +957,16 @@ update_regex_v6() {
     # Type 3 = regex blacklist, enabled = 1. Awk fast path; bash loop only
     # when verbose logging is requested.
     if (( VERBOSE )); then
-        : > "$csv_file"
+        : > "$csv_file" || return 1
         while IFS= read -r pattern || [[ -n "$pattern" ]]; do
             [[ -z "$pattern" ]] && continue
-            _csv_append_row "$csv_file" "3" "$pattern" "1"
+            _csv_append_row "$csv_file" "3" "$pattern" "1" || return 1
             ((++count))
             verbose_log "Queued block regex: $pattern"
-        done < "$file"
+        done < "$file" || return 1
     else
-        _csv_stage_constcols "$file" "$csv_file" "3" "1"
-        count=$(wc -l < "$csv_file" 2>/dev/null | tr -d ' ')
+        _csv_stage_constcols "$file" "$csv_file" "3" "1" || return 1
+        count=$(wc -l < "$csv_file" | tr -d ' ') || return 1
         count=${count:-0}
     fi
     
@@ -939,7 +984,7 @@ update_regex_v6() {
     fi
     
     rm -f "$csv_file"
-    log_success "Added $count block regex patterns via direct SQL (fast)"
+    log "Prepared $count block regex patterns"
     debug_success "update_regex_v6: Completed successfully"
     print_banner yellow "Completed Regex Block List"
 }
@@ -951,59 +996,60 @@ update_regex_v6() {
 update_adlists() {
     local file="$LISTS_DIR/adlists.list"
     
-    [[ ! -f "$file" ]] && { log "No adlists file found, skipping"; return 0; }
+    if [[ ! -s "$file" ]]; then
+        log_error "Adlist replacement is missing or empty; retaining the existing database"
+        return 1
+    fi
     
     print_banner green "Starting Adlist Database Update"
-    
-    # Clear existing adlist database
-    sqlite3 "$GRAVITY_DB" "DELETE FROM adlist" 2>/dev/null || {
-        log "ERROR: Failed to clear adlist database"
-        return 1
-    }
     
     # Format and prepare adlist (single awk pass instead of grep|grep|sort).
     # Matches original `grep -v '#' | grep '/'`: drop any line containing '#'
     # anywhere, keep only lines containing '/'.
     awk '/#/ { next } /\// { print }' "$file" 2>/dev/null \
         | sort -u -f > "$TEMPDIR/formatted_adlist.temp" || {
-        log "WARNING: No valid adlists found"
-        return 0
+        log_error "Failed to prepare adlists"
+        return 1
     }
     
     # Stage URLs in a CSV file and bulk-load via SQLite's .import. This
     # avoids per-row sqlite3 invocations and SQL string interpolation.
-    # Original semantics preserved: explicit id column starting at 1,
-    # plain INSERT (table was just DELETEd so duplicates are impossible).
+    # Keep explicit IDs while replacing rows inside the import transaction.
     local count=0
     local csv_file="$TEMPDIR/adlist_insert.$$.csv"
     if (( VERBOSE )); then
-        : > "$csv_file"
+        : > "$csv_file" || return 1
         local id=1
         while IFS= read -r url || [[ -n "$url" ]]; do
             [[ -z "$url" ]] && continue
-            _csv_append_row "$csv_file" "$id" "$url" "1"
+            _csv_append_row "$csv_file" "$id" "$url" "1" || return 1
             ((++count))
             ((++id))
             verbose_log "Added adlist: $url"
-        done < "$TEMPDIR/formatted_adlist.temp"
+        done < "$TEMPDIR/formatted_adlist.temp" || return 1
     else
-        _csv_stage_adlist "$TEMPDIR/formatted_adlist.temp" "$csv_file" "1"
-        count=$(wc -l < "$csv_file" 2>/dev/null | tr -d ' ')
+        _csv_stage_adlist "$TEMPDIR/formatted_adlist.temp" "$csv_file" "1" || return 1
+        count=$(wc -l < "$csv_file" | tr -d ' ') || return 1
         count=${count:-0}
     fi
     
+    if (( count == 0 )); then
+        log_error "Adlist replacement contains no URLs; retaining the existing database"
+        rm -f "$csv_file"
+        return 1
+    fi
     if (( count > 0 )); then
         if ! _sqlite_csv_import "$csv_file" "adlist" \
                 "id, address, enabled" \
                 "id INTEGER, address TEXT, enabled INTEGER" \
                 "adlists" \
-                "ignore"; then
+                "plain" true; then
             rm -f "$csv_file"
             return 1
         fi
     fi
     rm -f "$csv_file"    
-    log "Added $count adlists to database"
+    log "Prepared $count replacement adlists"
     print_banner yellow "Completed Adlist Database Update"
 }
 
@@ -1042,56 +1088,70 @@ update_block_regex() {
 # DATABASE UPDATE WRAPPER FUNCTIONS
 #======================================================================================
 
+apply_database_update() (
+    umask 077
+    local scope="$1" purge="${2:-false}" staging backup temporary
+    if [[ ! -f "$GRAVITY_DB" ]]; then
+        log_error "Gravity database is missing: $GRAVITY_DB"
+        return 1
+    fi
+    staging=$(mktemp -d "$TEMPDIR/database.XXXXXX") || return 1
+    trap 'rm -rf -- "$staging"' EXIT
+    local DATABASE_SQL_FILE="$staging/update.sql"
+    printf '.bail on\n.timeout 10000\nBEGIN IMMEDIATE;\n' > "$DATABASE_SQL_FILE" || return 1
+    if [[ "$purge" == true ]]; then purge_database || return 1; fi
+    case "$scope" in
+        all)
+            update_allow || return 1
+            update_allow_regex || return 1
+            update_adlists || return 1
+            update_block_regex || return 1
+            ;;
+        allow) update_allow || return 1; update_allow_regex || return 1 ;;
+        regex) update_block_regex || return 1 ;;
+        *) log_error "Unknown database update scope: $scope"; return 1 ;;
+    esac
+    printf 'COMMIT;\n' >> "$DATABASE_SQL_FILE" || return 1
+    if [[ "$purge" == true ]]; then
+        backup="$CONFIG/backups"
+        if [[ -L "$backup" ]] || ! install -d -m 700 "$backup"; then
+            log_error "Cannot prepare private database backup directory"
+            return 1
+        fi
+        temporary=$(mktemp "$backup/.gravity.XXXXXX") || return 1
+        if [[ "$temporary" == *\'* ]] ||
+           ! sqlite3 -cmd ".timeout 10000" "$GRAVITY_DB" ".backup '$temporary'" ||
+           ! mv -f "$temporary" "$backup/gravity-before-purge.db"; then
+            rm -f "$temporary"
+            log_error "Database backup failed; purge was not started"
+            return 1
+        fi
+        log "Pre-purge database backup: $backup/gravity-before-purge.db"
+    fi
+    if ! sqlite3 "$GRAVITY_DB" < "$DATABASE_SQL_FILE" 2>"$staging/errors"; then
+        log_error "Database transaction failed; uncommitted changes were rolled back"
+        if [[ -s "$staging/errors" ]]; then log_error "$(cat "$staging/errors")"; fi
+        return 1
+    fi
+    log_success "Database transaction committed"
+)
+
 update_pihole_database() {
-    log "=== Starting full database update ==="
-    log "Pi-hole version: $PIHOLE_VERSION"
-    debug_log "update_pihole_database: Function called"
-    debug_log "update_pihole_database: GRAVITY_DB=$GRAVITY_DB"
-    debug_log "update_pihole_database: PIDIR=$PIDIR"
-    debug_log "update_pihole_database: TEMPDIR=$TEMPDIR"
-    
-    debug_log "update_pihole_database: Step 1 - Calling update_allow"
-    update_allow || {
-        log "ERROR: update_allow failed"
-        debug_log "update_pihole_database: update_allow returned error"
+    if ! apply_database_update all "${1:-false}"; then
+        SQL_ERRORS+=("FULL DATABASE TRANSACTION FAILED")
         return 1
-    }
-    debug_log "update_pihole_database: Step 1 complete"
-    
-    debug_log "update_pihole_database: Step 2 - Calling update_allow_regex"
-    update_allow_regex || {
-        log "ERROR: update_allow_regex failed"
-        debug_log "update_pihole_database: update_allow_regex returned error"
-        return 1
-    }
-    debug_log "update_pihole_database: Step 2 complete"
-    
-    debug_log "update_pihole_database: Step 3 - Calling update_adlists"
-    update_adlists || {
-        log "ERROR: update_adlists failed"
-        debug_log "update_pihole_database: update_adlists returned error"
-        return 1
-    }
-    debug_log "update_pihole_database: Step 3 complete"
-    
-    debug_log "update_pihole_database: Step 4 - Calling update_block_regex"
-    update_block_regex || {
-        log "ERROR: update_block_regex failed"
-        debug_log "update_pihole_database: update_block_regex returned error"
-        return 1
-    }
-    debug_log "update_pihole_database: Step 4 complete"
-    
-    log "=== Full database update completed ==="
-    debug_log "update_pihole_database: All steps completed successfully"
+    fi
+    return 0
 }
 
 update_pihole_database_allow_only() {
     log "=== Starting allow list database update ==="
     log "Pi-hole version: $PIHOLE_VERSION"
     
-    update_allow
-    update_allow_regex
+    if ! apply_database_update allow; then
+        SQL_ERRORS+=("ALLOW DATABASE TRANSACTION FAILED")
+        return 1
+    fi
     
     log "=== Allow list database update completed ==="
 }
@@ -1100,7 +1160,10 @@ update_pihole_database_regex_only() {
     log "=== Starting regex block database update ==="
     log "Pi-hole version: $PIHOLE_VERSION"
     
-    update_block_regex
+    if ! apply_database_update regex; then
+        SQL_ERRORS+=("REGEX DATABASE TRANSACTION FAILED")
+        return 1
+    fi
     
     log "=== Regex block database update completed ==="
 }
@@ -1111,8 +1174,9 @@ update_pihole_database_regex_only() {
 
 system_update() {
     log "Starting system update..."
-    apt-get update && apt-get dist-upgrade -y
-    apt autoremove -y
+    apt-get update || return 1
+    apt-get dist-upgrade -y || return 1
+    apt autoremove -y || return 1
     log "System update completed"
 }
 
@@ -1125,11 +1189,13 @@ download_scripts() {
         "${REPO_BASE}/scripts/Research.sh|$TEMPDIR/Research.sh"
         "${REPO_BASE}/scripts/wireguard-manager.sh|$TEMPDIR/wireguard-manager.sh"
         "${REPO_BASE}/scripts/ssh-yubikey.sh|$TEMPDIR/ssh-yubikey.sh"
+        "${REPO_BASE}/scripts/gpg-credentials.sh|$TEMPDIR/gpg-credentials.sh"
+        "${REPO_BASE}/scripts/gpg-rotate.sh|$TEMPDIR/gpg-rotate.sh"
     )
     
     debug_log "download_scripts: Downloading ${#downloads[@]} files"
     if ! parallel_download downloads; then
-        log_warning "Some script downloads failed, but continuing..."
+        log_error "Script download failed; retaining installed scripts"
         debug_log "download_scripts: parallel_download returned error, checking which files succeeded"
         
         # Log which files were successfully downloaded
@@ -1142,13 +1208,48 @@ download_scripts() {
                 debug_error "download_scripts: $output does not exist"
             fi
         done
+        return 1
     else
         debug_success "All ${#downloads[@]} scripts downloaded successfully"
     fi
     
     debug_log "download_scripts: Making scripts executable"
-    chmod 755 $TEMPDIR/*.sh 2>/dev/null || true
+    local item script
+    for item in "${downloads[@]}"; do
+        script="${item#*|}"
+        if ! bash -n "$script"; then
+            DOWNLOAD_ERRORS+=("INVALID SCRIPT: ${script##*/}")
+            log_error "Downloaded script failed syntax validation: $script"
+            return 1
+        fi
+    done
     debug_log "download_scripts: Completed"
+}
+
+deploy_scripts() {
+    local script mode temporary
+    local -a scripts=(refresh.sh Research.sh wireguard-manager.sh ssh-yubikey.sh gpg-credentials.sh gpg-rotate.sh)
+    for script in "${scripts[@]}"; do
+        if [[ ! -s "$TEMPDIR/$script" ]] || ! bash -n "$TEMPDIR/$script"; then
+            DEPLOY_ERRORS+=("INVALID OR MISSING SCRIPT: $script")
+            log_error "Refusing incomplete script deployment: $script"
+            return 1
+        fi
+    done
+    for script in "${scripts[@]}"; do
+        mode=755
+        [[ "$script" != gpg-credentials.sh ]] || mode=644
+        temporary=$(mktemp "$FINISHED/.${script}.XXXXXX") || return 1
+        if [[ -L "$FINISHED/$script" ]] ||
+           ! install -m "$mode" "$TEMPDIR/$script" "$temporary" ||
+           ! mv -f "$temporary" "$FINISHED/$script"; then
+            rm -f "$temporary"
+            DEPLOY_ERRORS+=("DEPLOY FAILED: $script")
+            log_error "Failed to install $script"
+            return 1
+        fi
+        log_success "Installed: $script"
+    done
 }
 
 download_full_config() {
@@ -1188,10 +1289,7 @@ download_security_config() {
     
     if ! download_file "${REPO_BASE}/lists/adlists/security_basic_adlist.list" "$TEMPDIR/adlists.list"; then
         log_error "Failed to download security adlist"
-        touch "$TEMPDIR/adlists.list" || {
-            log_error "Cannot create adlists.list"
-            return 1
-        }
+        return 1
     fi
     
     local security_files=(
@@ -1201,8 +1299,8 @@ download_security_config() {
     
     debug_log "download_security_config: Downloading ${#security_files[@]} regex files"
     if ! parallel_download security_files; then
-        log_warning "Some security regex downloads failed, continuing..."
-        debug_log "download_security_config: Checking which files succeeded"
+        log_error "Security regex downloads failed; retaining active configuration"
+        return 1
     else
         debug_success "All ${#security_files[@]} security regex files downloaded successfully"
     fi
@@ -1212,13 +1310,13 @@ download_security_config() {
     # Download encrypted files
     debug_log "download_security_config: Downloading encrypted regex files"
     if ! download_gpg_file "${REPO_BASE_BINARY}/lists/regex/basic_country.regex.gpg" "$TEMPDIR/basic_country.regex"; then
-        log_warning "Failed to download basic_country.regex.gpg, creating empty file"
-        touch "$TEMPDIR/basic_country.regex" || log_error "Cannot create basic_country.regex"
+        log_error "Failed to download basic_country.regex.gpg"
+        return 1
     fi
     
     if ! download_gpg_file "${REPO_BASE_BINARY}/lists/regex/encrypted.regex.gpg" "$TEMPDIR/encrypted.regex"; then
-        log_warning "Failed to download encrypted.regex.gpg, creating empty file"
-        touch "$TEMPDIR/encrypted.regex" || log_error "Cannot create encrypted.regex"
+        log_error "Failed to download encrypted.regex.gpg"
+        return 1
     fi
     
     debug_log "download_security_config: Completed"
@@ -1277,18 +1375,8 @@ download_public_allowlists() {
     
     debug_log "download_public_allowlists: Downloading ${#allow_files[@]} files"
     if ! parallel_download allow_files; then
-        log_warning "Some allow list downloads failed"
-        debug_log "download_public_allowlists: parallel_download returned error"
-        
-        # Check which files exist
-        for item in "${allow_files[@]}"; do
-            IFS='|' read -r url output <<< "$item"
-            if [[ ! -f "$output" ]]; then
-                log_warning "Missing file: $output"
-                debug_log "download_public_allowlists: Creating empty placeholder for $output"
-                touch "$output" || log_error "Cannot create $output"
-            fi
-        done
+        log_error "Allow list downloads failed; retaining active configuration"
+        return 1
     else
         debug_success "All ${#allow_files[@]} allow lists downloaded successfully"
     fi
@@ -1308,8 +1396,8 @@ download_security_allowlists() {
     debug_log "download_security_allowlists: Starting"
     
     if ! download_file "${REPO_BASE}/lists/allow/security_only.allow" "$TEMPDIR/security_only.allow.temp"; then
-        log "WARNING: Failed to download security_only.allow, creating empty file"
-        touch "$TEMPDIR/security_only.allow.temp" || log "ERROR: Cannot create security_only.allow.temp"
+        log_error "Failed to download security_only.allow"
+        return 1
     fi
     
     debug_log "download_security_allowlists: Completed"
@@ -1323,22 +1411,28 @@ download_encrypted_allowlists() {
         encrypt financial civic international medical tech
     )
     
-    local pids=()
+    local pids=() failed=0
+    local -A pid_lists=()
     for list in "${encrypted_lists[@]}"; do
         debug_log "download_encrypted_allowlists: Downloading ${list}.allow.gpg"
         (
             if ! download_gpg_file "${REPO_BASE_BINARY}/lists/allow/${list}.allow.gpg" "$TEMPDIR/${list}.allow.temp"; then
-                log "WARNING: Failed to download ${list}.allow.gpg, creating empty file"
-                touch "$TEMPDIR/${list}.allow.temp" 2>/dev/null
+                log_error "Failed to download/decrypt ${list}.allow.gpg"
+                exit 1
             fi
         ) &
         pids+=("$!")
+        pid_lists[${pids[-1]}]="$list"
     done
     
     debug_log "download_encrypted_allowlists: Waiting for ${#pids[@]} downloads to complete"
     for pid in "${pids[@]}"; do
-        wait "$pid" || debug_log "download_encrypted_allowlists: A download process failed (non-fatal)"
+        if ! wait "$pid"; then
+            GPG_ERRORS+=("ENCRYPTED ALLOW LIST FAILED: ${pid_lists[$pid]}")
+            ((++failed))
+        fi
     done
+    (( failed == 0 )) || return 1
     
     debug_log "download_encrypted_allowlists: Completed"
 }
@@ -1348,8 +1442,8 @@ download_regex_allowlists() {
     debug_log "download_regex_allowlists: Starting"
     
     if ! download_file "${REPO_BASE}/lists/allow/regex.allow" "$TEMPDIR/regex.allow.regex.temp"; then
-        log "WARNING: Failed to download regex.allow, creating empty file"
-        touch "$TEMPDIR/regex.allow.regex.temp" || log "ERROR: Cannot create regex.allow.regex.temp"
+        log_error "Failed to download regex.allow"
+        return 1
     fi
     
     if ! cp "$CONFIG/allow_wild.conf" "$TEMPDIR/allow_wild.allow.regex.temp" 2>/dev/null; then
@@ -1358,8 +1452,8 @@ download_regex_allowlists() {
     fi
     
     if ! download_gpg_file "${REPO_BASE_BINARY}/lists/allow/encrypt.regex.allow.gpg" "$TEMPDIR/encrypt.regex.allow.regex.temp"; then
-        log "WARNING: Failed to download/decrypt encrypt.regex.allow.gpg, creating empty file"
-        touch "$TEMPDIR/encrypt.regex.allow.regex.temp" || log "ERROR: Cannot create encrypt.regex.allow.regex.temp"
+        log_error "Failed to download/decrypt encrypt.regex.allow.gpg"
+        return 1
     fi
     
     debug_log "download_regex_allowlists: Completed"
@@ -1373,27 +1467,34 @@ download_encrypted_blocklists() {
         custom propaganda spam media
     )
     
-    local pids=()
+    local pids=() failed=0
+    local -A pid_lists=()
     for list in "${block_lists[@]}"; do
         debug_log "download_encrypted_blocklists: Downloading ${list}.block.encrypt.gpg"
         (
             if ! download_gpg_file "${REPO_BASE_BINARY}/lists/blocks/${list}.block.encrypt.gpg" "$TEMPDIR/${list}.block.encrypt.temp"; then
-                log "WARNING: Failed to download ${list}.block.encrypt.gpg, creating empty file"
-                touch "$TEMPDIR/${list}.block.encrypt.temp" 2>/dev/null
+                log_error "Failed to download/decrypt ${list}.block.encrypt.gpg"
+                exit 1
             fi
         ) &
         pids+=("$!")
+        pid_lists[${pids[-1]}]="$list"
     done
     
     debug_log "download_encrypted_blocklists: Waiting for ${#pids[@]} downloads to complete"
     for pid in "${pids[@]}"; do
-        wait "$pid" || debug_log "download_encrypted_blocklists: A download process failed (non-fatal)"
+        if ! wait "$pid"; then
+            GPG_ERRORS+=("ENCRYPTED BLOCK LIST FAILED: ${pid_lists[$pid]}")
+            ((++failed))
+        fi
     done
+    (( failed == 0 )) || return 1
     
     debug_log "download_encrypted_blocklists: Completed"
 }
 
 assemble_and_deploy() {
+    local purge="${1:-false}"
     log "Assembling and deploying configurations..."
     debug_log "assemble_and_deploy: Starting file assembly"
     
@@ -1401,10 +1502,10 @@ assemble_and_deploy() {
     debug_log "assemble_and_deploy: Assembling allow regex lists"
     : > "$TEMPDIR/final.allow.regex.temp"
     
-    _concat_matching "$TEMPDIR" '*.allow.regex.temp' "$TEMPDIR/final.allow.regex.temp.raw"
+    _concat_matching "$TEMPDIR" '*.allow.regex.temp' "$TEMPDIR/final.allow.regex.temp.raw" || return 1
     
     if [[ -f "$TEMPDIR/final.allow.regex.temp.raw" && -s "$TEMPDIR/final.allow.regex.temp.raw" ]]; then
-        _filter_and_sort "$TEMPDIR/final.allow.regex.temp.raw" "$TEMPDIR/final.allow.regex.temp"
+        _filter_and_sort "$TEMPDIR/final.allow.regex.temp.raw" "$TEMPDIR/final.allow.regex.temp" || return 1
         rm -f "$TEMPDIR/final.allow.regex.temp.raw"
         debug_log "assemble_and_deploy: Allow regex assembled: $(wc -l < "$TEMPDIR/final.allow.regex.temp" 2>/dev/null || echo 0) entries"
     else
@@ -1415,10 +1516,10 @@ assemble_and_deploy() {
     debug_log "assemble_and_deploy: Assembling allow lists"
     : > "$TEMPDIR/final.allow.temp"
     
-    _concat_matching "$TEMPDIR" '*.allow.temp' "$TEMPDIR/final.allow.temp.raw" '*.allow.regex.temp'
+    _concat_matching "$TEMPDIR" '*.allow.temp' "$TEMPDIR/final.allow.temp.raw" '*.allow.regex.temp' || return 1
     
     if [[ -f "$TEMPDIR/final.allow.temp.raw" && -s "$TEMPDIR/final.allow.temp.raw" ]]; then
-        _filter_and_sort "$TEMPDIR/final.allow.temp.raw" "$TEMPDIR/final.allow.temp"
+        _filter_and_sort "$TEMPDIR/final.allow.temp.raw" "$TEMPDIR/final.allow.temp" || return 1
         rm -f "$TEMPDIR/final.allow.temp.raw"
         debug_log "assemble_and_deploy: Allow list assembled: $(wc -l < "$TEMPDIR/final.allow.temp" 2>/dev/null || echo 0) entries"
     else
@@ -1429,10 +1530,10 @@ assemble_and_deploy() {
     debug_log "assemble_and_deploy: Assembling regex block lists"
     : > "$TEMPDIR/regex.list"
     
-    _concat_matching "$TEMPDIR" '*.regex' "$TEMPDIR/regex.list.raw"
+    _concat_matching "$TEMPDIR" '*.regex' "$TEMPDIR/regex.list.raw" || return 1
     
     if [[ -f "$TEMPDIR/regex.list.raw" && -s "$TEMPDIR/regex.list.raw" ]]; then
-        _filter_and_sort "$TEMPDIR/regex.list.raw" "$TEMPDIR/regex.list"
+        _filter_and_sort "$TEMPDIR/regex.list.raw" "$TEMPDIR/regex.list" || return 1
         rm -f "$TEMPDIR/regex.list.raw"
         debug_log "assemble_and_deploy: Regex list assembled: $(wc -l < "$TEMPDIR/regex.list" 2>/dev/null || echo 0) entries"
     else
@@ -1443,10 +1544,10 @@ assemble_and_deploy() {
     debug_log "assemble_and_deploy: Assembling encrypted block lists"
     : > "$CONFIG/encrypt.list"
     
-    _concat_matching "$TEMPDIR" '*.block.encrypt.temp' "$CONFIG/encrypt.list.raw"
+    _concat_matching "$TEMPDIR" '*.block.encrypt.temp' "$CONFIG/encrypt.list.raw" || return 1
     
     if [[ -f "$CONFIG/encrypt.list.raw" && -s "$CONFIG/encrypt.list.raw" ]]; then
-        _filter_and_sort "$CONFIG/encrypt.list.raw" "$CONFIG/encrypt.list"
+        _filter_and_sort "$CONFIG/encrypt.list.raw" "$CONFIG/encrypt.list" || return 1
         rm -f "$CONFIG/encrypt.list.raw"
         debug_log "assemble_and_deploy: Encrypt list assembled: $(wc -l < "$CONFIG/encrypt.list" 2>/dev/null || echo 0) entries"
     else
@@ -1459,44 +1560,27 @@ assemble_and_deploy() {
     mv "$TEMPDIR/regex.list" "$LISTS_DIR/regex.list" || {
         log "WARNING: Failed to deploy regex.list"
         DEPLOY_ERRORS+=("DEPLOY FAILED: regex.list to $LISTS_DIR/regex.list")
+        return 1
     }
     mv "$TEMPDIR/final.allow.temp" "$LISTS_DIR/whitelist.txt" || {
         log "WARNING: Failed to deploy whitelist.txt"
         DEPLOY_ERRORS+=("DEPLOY FAILED: whitelist.txt to $LISTS_DIR/whitelist.txt")
+        return 1
     }
     mv "$TEMPDIR/adlists.list" "$LISTS_DIR/adlists.list" || {
         log "WARNING: Failed to deploy adlists.list"
         DEPLOY_ERRORS+=("DEPLOY FAILED: adlists.list to $LISTS_DIR/adlists.list")
+        return 1
     }
     
     # CFconfig is now generated locally during installation, not downloaded
     debug_log "assemble_and_deploy: CFconfig generation handled by installer"
     
-    # Deploy all downloaded scripts
-    local scripts=(
-        "refresh.sh"
-        "Research.sh"
-        "wireguard-manager.sh"
-        "ssh-yubikey.sh"
-    )
-    
-    debug_log "assemble_and_deploy: Deploying scripts to $FINISHED"
-    for script in "${scripts[@]}"; do
-        if [[ -f "$TEMPDIR/$script" ]]; then
-            chmod 755 "$TEMPDIR/$script"
-            if mv "$TEMPDIR/$script" "$FINISHED/$script" 2>/dev/null; then
-                debug_success "assemble_and_deploy: Deployed $script"
-            else
-                log_warning "Failed to deploy $script"
-            fi
-        else
-            debug_log "assemble_and_deploy: $script not found, skipping"
-        fi
-    done
+    deploy_scripts || return 1
     
     # Update database directly (integrated functionality)
     debug_log "assemble_and_deploy: Starting database update"
-    update_pihole_database
+    update_pihole_database "$purge" || return 1
     debug_log "assemble_and_deploy: Completed"
 }
 
@@ -1538,7 +1622,7 @@ restart_services() {
     log "Restarting Pi-hole services..."
     
     # Update gravity database (Pi-hole v6 command, includes DNS reload)
-    pihole updateGravity
+    pihole updateGravity || return 1
     
     log "Pi-hole services restarted"
 }
@@ -1558,25 +1642,12 @@ cleanup() {
 }
 
 purge_database() {
-    log "Purging Pi-hole database..."
-    
-    # Clear adlists
-    sqlite3 "$GRAVITY_DB" "DELETE FROM adlist" 2>/dev/null || {
-        log "ERROR: Failed to clear adlist table"
+    if [[ -z "${DATABASE_SQL_FILE:-}" ]]; then
+        log_error "Refusing an unstaged database purge"
         return 1
-    }
-    log "Cleared adlist table"
-    
-    log "Purging Pi-hole v6 lists..."
-    
-    # Clear domainlist table
-    sqlite3 "$GRAVITY_DB" "DELETE FROM domainlist;" 2>/dev/null || {
-        log "ERROR: Failed to clear domainlist table"
-        return 1
-    }
-    
-    log "Pi-hole v6 database purged (domainlist table cleared)"
-    log "Database purge completed successfully"
+    fi
+    # Adlists are replaced by their validated import in the same transaction.
+    printf 'DELETE FROM domainlist;\n' >> "$DATABASE_SQL_FILE"
 }
 
 #======================================================================================
@@ -1585,35 +1656,9 @@ purge_database() {
 
 cmd_refresh() {
     log "=== Starting script refresh ==="
-    download_scripts
-    
-    # Deploy all scripts to final location with correct permissions
-    local scripts=(
-        "refresh.sh"
-        "Research.sh"
-        "wireguard-manager.sh"
-        "ssh-yubikey.sh"
-    )
-    
-    local deployed=0
-    local failed=0
-    
-    for script in "${scripts[@]}"; do
-        if [[ -f "$TEMPDIR/$script" ]]; then
-            chmod 755 "$TEMPDIR/$script"
-            if mv "$TEMPDIR/$script" "$FINISHED/$script" 2>/dev/null; then
-                log_success "Installed: $script"
-                ((++deployed))
-            else
-                log_error "Failed to install: $script"
-                ((++failed))
-            fi
-        else
-            log_warning "Not downloaded: $script (skipping)"
-        fi
-    done
-    
-    log "Script refresh completed: $deployed deployed, $failed failed"
+    download_scripts || return 1
+    deploy_scripts || return 1
+    log "Script refresh completed"
     
     # Cleanup temp files
     cleanup
@@ -1623,6 +1668,7 @@ cmd_refresh() {
 }
 
 cmd_full_update() {
+    local purge="${1:-false}"
     log "=== Starting full update ==="
     debug_log "cmd_full_update: Comprehensive update with all components"
     
@@ -1630,35 +1676,41 @@ cmd_full_update() {
     check_and_import_new_keys || log_warning "GPG key check had issues"
     
     # System update
-    system_update || log_warning "System update had issues"
+    if ! system_update; then
+        DEPLOY_ERRORS+=("SYSTEM PACKAGE UPDATE FAILED")
+        log_warning "System package update failed; continuing list maintenance"
+    fi
     
     # Download scripts
-    download_scripts || log_warning "Script download had issues"
+    download_scripts || return 1
     
     # Download configurations based on type
     if [[ "$Type" == "security" ]]; then
-        download_security_config || log_warning "Security config download had issues"
-        download_security_allowlists || log_warning "Security allowlist download had issues"
+        download_security_config || return 1
+        download_security_allowlists || return 1
     else
-        download_full_config || log_warning "Full config download had issues"
-        download_test_lists || log_warning "Test list download had issues"
+        download_full_config || return 1
+        download_test_lists || return 1
     fi
     
     # Download all allow and block lists (comprehensive)
-    download_public_allowlists || log_warning "Public allowlist download had issues"
-    download_regex_allowlists || log_warning "Regex allowlist download had issues"
-    download_encrypted_allowlists || log_warning "Encrypted allowlist download had issues"
-    download_encrypted_blocklists || log_warning "Encrypted blocklist download had issues"
+    download_public_allowlists || return 1
+    download_regex_allowlists || return 1
+    download_encrypted_allowlists || return 1
+    download_encrypted_blocklists || return 1
     
     # Deploy and update database
-    assemble_and_deploy || {
+    assemble_and_deploy "$purge" || {
         log_error "Assembly and deployment failed"
         show_error_summary
         return 1
     }
     
     # Restart services
-    restart_services || log_warning "Service restart had issues"
+    if ! restart_services; then
+        DEPLOY_ERRORS+=("PI-HOLE GRAVITY/RELOAD FAILED")
+        log_error "Pi-hole gravity update/reload failed"
+    fi
     
     # Cleanup
     cleanup
@@ -1776,41 +1828,7 @@ cmd_purge_and_update() {
     log "=== Starting purge and full update ==="
     log "WARNING: This will clear all existing Pi-hole lists and rebuild from scratch"
     
-    # Check and import new GPG keys first
-    check_and_import_new_keys || log_warning "GPG key check had issues"
-    
-    # Purge existing database
-    purge_database || {
-        log "ERROR: Database purge failed, aborting update"
-        return 1
-    }
-    
-    # Run full update to repopulate
-    log "Starting full update to repopulate database..."
-    system_update
-    download_scripts
-    
-    if [[ "$Type" == "security" ]]; then
-        download_security_config
-        download_security_allowlists
-    else
-        download_full_config
-        download_test_lists
-    fi
-    
-    download_public_allowlists
-    download_regex_allowlists
-    download_encrypted_allowlists
-    download_encrypted_blocklists
-    
-    assemble_and_deploy
-    restart_services
-    cleanup
-    
-    log "=== Purge and full update completed ==="
-    
-    # Show error summary
-    show_error_summary
+    cmd_full_update true
 }
 
 cmd_block_regex_update() {
@@ -1850,11 +1868,11 @@ USAGE:
 
 COMMANDS:
     refresh             Update all script files from repository
-    full-update         Complete system and Pi-hole update (default)
+    full-update         Update system packages, scripts, and lists (default)
     allow-update        Update only allow/whitelist configurations
     block-regex-update  Update only regex block lists
     quick-update        Update Pi-hole configs without system upgrade
-    purge-and-update    Clear all Pi-hole lists and rebuild from scratch
+    purge-and-update    Back up and replace lists in one database transaction
     help                Show this help message
 
 OPTIONS:
@@ -1888,8 +1906,8 @@ CRON EXAMPLES:
     # Update block regex lists every 4 hours
     0 */4 * * * /scripts/Finished/updates.sh block-regex-update
 
-    # Refresh scripts weekly on Sunday at 2 AM
-    0 2 * * 0 /scripts/Finished/updates.sh refresh
+    # Refresh the update manager weekly on Sunday at 2 AM
+    0 2 * * 0 bash /scripts/Finished/refresh.sh
 
     # Quick update twice daily
     0 8,20 * * * /scripts/Finished/updates.sh quick-update
@@ -1948,7 +1966,9 @@ main() {
         }
         
         # Check GPG configuration for commands that need decryption
-        if [[ "$command" == "full-update" ]] || [[ "$command" == "quick-update" ]] || [[ "$command" == "purge-and-update" ]]; then
+        if [[ "$command" == "full-update" || "$command" == "quick-update" ||
+              "$command" == "purge-and-update" || "$command" == "allow-update" ||
+              "$command" == "block-regex-update" ]]; then
             check_gpg_keys || {
                 log "ERROR: GPG check failed - encrypted files cannot be decrypted"
                 log "ERROR: Either import your GPG private key or skip encrypted files"

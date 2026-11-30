@@ -1,8 +1,10 @@
 # Pi-hole + WireGuard VPN Installer
 
-**Version:** 2.0.1  
+**File:** README.md  
+**Version:** 2.0.3  
 **Created:** 2025-12-07  
-**Last Updated:** 2026-04-06  
+**Last Updated:** 2026-11-30
+
 **Repository:** Personal_Contained_Pihole
 
 ---
@@ -54,7 +56,10 @@ If installation fails or is interrupted, resume from where it stopped:
 sudo bash install-pihole-vpn.sh --repair
 ```
 
-The installer tracks completed steps in `/var/log/pihole-vpn-install.state` and only re-runs failed or incomplete steps.
+The installer stops on failed commands or recorded installation errors, retains
+completed-step state in `/var/log/pihole-vpn-install.state`, and reports the failed
+line/exit status. Repair skips completed steps; the state file is removed only
+after successful completion.
 
 ### Unattended Installation
 
@@ -82,6 +87,7 @@ sudo bash install-pihole-vpn.sh
 |----------|-------------|
 | [INSTALL.md](docs/INSTALL.md) | Complete installation guide with all options |
 | [WIREGUARD-SECURITY.md](docs/WIREGUARD-SECURITY.md) | VPN security best practices and hardening |
+| [SSH-YUBIKEY.md](docs/SSH-YUBIKEY.md) | YubiKey FIDO2 SSH setup, enrollment, enforcement, and recovery |
 | [AI-CONTEXT.md](docs/AI-CONTEXT.md) | Technical reference for AI assistants |
 | [installer.conf.template](installer/installer.conf.template) | Configuration file reference |
 
@@ -95,10 +101,11 @@ Personal_Contained_Pihole/
 │   ├── install-pihole-vpn.sh       # Main installer script
 │   └── installer.conf.template      # Configuration template
 ├── scripts/
-│   ├── updates.sh                   # Main update script (list management, v2.0.1)
-│   ├── refresh.sh                   # Bootstrap script (updates updates.sh)
+│   ├── updates.sh                   # Main update script (list management, v2.1.2)
+│   ├── refresh.sh                   # Bootstrap script (GPG support, then updates.sh)
 │   ├── Research.sh                  # Pi-hole query research tool
-│   └── wireguard-manager.sh         # VPN client management
+│   ├── wireguard-manager.sh         # VPN client management
+│   └── ssh-yubikey.sh               # Standalone FIDO2 SSH setup and enrollment
 ├── lists/
 │   ├── adlists/                     # Blocklist sources
 │   ├── regex/                       # Regex filtering rules
@@ -107,7 +114,8 @@ Personal_Contained_Pihole/
 └── docs/
     ├── INSTALL.md                   # Installation guide
     ├── AI-CONTEXT.md                # AI assistant context
-    └── WIREGUARD-SECURITY.md        # VPN security guide
+    ├── WIREGUARD-SECURITY.md        # VPN security guide
+    └── SSH-YUBIKEY.md               # FIDO2 SSH setup and recovery guide
 ```
 
 ### Deployed File Locations (on server)
@@ -126,7 +134,8 @@ Personal_Contained_Pihole/
 ├── updates.sh
 ├── refresh.sh
 ├── Research.sh
-└── wireguard-manager.sh
+├── wireguard-manager.sh
+└── ssh-yubikey.sh
 ```
 
 ---
@@ -215,7 +224,7 @@ All maintenance scripts are automatically installed to `/scripts/Finished/`:
 # Full update - All lists, scripts, and database (default if no command given)
 sudo bash /scripts/Finished/updates.sh full-update
 
-# Purge and rebuild - Clear all lists and rebuild from scratch
+# Purge and rebuild - Stage lists, back up, and replace in one SQL transaction
 sudo bash /scripts/Finished/updates.sh purge-and-update
 
 # Allow list update only
@@ -224,7 +233,10 @@ sudo bash /scripts/Finished/updates.sh allow-update
 # Regex update only
 sudo bash /scripts/Finished/updates.sh block-regex-update
 
-# Script refresh - Update all management scripts
+# Bootstrap refresh - Update GPG support and the update manager
+sudo bash /scripts/Finished/refresh.sh
+
+# Tool refresh - Update the remaining management scripts
 sudo bash /scripts/Finished/updates.sh refresh
 
 # Quick update - Lists only, no scripts
@@ -262,12 +274,19 @@ If errors occur, the summary includes recommended troubleshooting steps.
 
 ### GPG Key Auto-Management
 
+Installation creates a passphrase-protected Ed25519 certification key with a Curve25519 encryption subkey (two-year expiration). The random passphrase is sealed to TPM 2.0 when available, with PCR 7 binding when Secure Boot is enabled. TPM-only operation without verified Secure Boot requires approval. Missing TPM support or a TPM setup error displays a prominent stop-or-downgrade choice. Downgrading stores the passphrase in a root-only file without hardware protection and requires explicit approval. If an existing sealed credential cannot be unlocked, a verified passphrase backup is also required. Scheduled updates never prompt or downgrade automatically.
+
+Root-run updates retrieve the credential automatically. Repair runs reuse and verify the managed key; existing keys are preserved. Only the public key is exported automatically. See [GPG storage, offline backup and recovery](docs/INSTALL.md#gpg-key-security) before changing Secure Boot policy or replacing/resetting a TPM.
+
+For staged key **and passphrase** rotation, run `sudo bash /scripts/Finished/gpg-rotate.sh prepare`, distribute `server-public-key.next.gpg` and verify offline backups and the recipient switch. Then run `sudo bash /scripts/Finished/gpg-rotate.sh activate` and confirm the old fingerprint to revoke. Protected historical credentials and old private keys are retained for decryption. Distribute the exported revoked certificate as well; revocation is not published automatically. See [rotation instructions](docs/INSTALL.md#two-stage-gpg-key-rotation).
+
 During `full-update` and `purge-and-update`, the update script automatically:
 
 - Checks the repository for new GPG public keys
 - Downloads keys from `installer/public-gpg-keys/`
-- Compares fingerprints to avoid duplicate imports
-- Imports new keys as needed
+- Saves downloaded `.gpg` files to `/scripts/Finished/CONFIG/public-gpg-keys/` before import
+- Skips identical same-named cached files when their keys are already imported
+- Keeps downloaded files available even if validation or import fails
 
 ### Cron Jobs
 
@@ -275,9 +294,42 @@ Installer automatically configures randomized cron schedules:
 
 - **Full Update:** ~3:30 AM ±45 minutes (daily)
 - **Allow Update:** Every 8 hours
-- **Gravity Refresh:** 1-3 hours before full update
+- **Script Refresh:** `refresh.sh`, 1-3 hours before full update
 
 Times are randomized per installation to reduce load on sources.
+Installer repair migrates existing `updates.sh refresh` cron commands to `refresh.sh` without changing their schedules. This refreshes the update manager and its GPG support, not Pi-hole gravity.
+
+### Safe Updates and Dependency Policy
+
+Script downloads are staged and syntax-checked before publication. Required
+download failures stop list deployment, and database changes share one SQLite
+transaction. Purge runs first retain a private, consistent database backup.
+See [update safety and recovery](docs/INSTALL.md#update-safety-and-recovery) for
+backup location, disk-space requirements, rollback, and remaining concurrency limits.
+
+OS packages use supported distribution repositories. **Pi-hole Core/FTL/Web
+application upgrades remain manual** so compatibility can be validated first;
+maintenance does not automatically run `pihole -up`.
+
+### Script Refresh Behavior
+
+`refresh.sh` downloads `gpg-credentials.sh`, `gpg-rotate.sh`, and `updates.sh`
+into a temporary staging directory. It requires successful, nonempty downloads,
+checks Bash syntax, and verifies that the helper provides the decryption API.
+Only after all checks pass does it publish the helper, rotation tool, and updater,
+in that order. Existing files are backed up for rollback if publication fails;
+failed rollback retains recovery files and reports their location.
+
+The bootstrap does not refresh itself or the other management tools. Run
+`updates.sh refresh` afterward to download and install `refresh.sh`, `Research.sh`,
+`wireguard-manager.sh`, `ssh-yubikey.sh`, `gpg-credentials.sh`, and `gpg-rotate.sh`.
+Full and purge updates also refresh these tools. Files are staged and
+syntax-checked before installation into `/scripts/Finished/`; the sourced GPG
+helper uses mode 644 and executable tools use mode 755.
+
+Refreshing downloads code only: it does not rotate keys, enforce SSH policies,
+run list/database maintenance, or upgrade Pi-hole applications. Publication is
+per-file, not a simultaneous atomic replacement of every tool.
 
 ---
 
@@ -308,9 +360,11 @@ sudo bash /scripts/Finished/wireguard-manager.sh
 - **Server IP:** 10.7.0.1/24
 - **Client Range:** 10.7.0.2 - 10.7.0.254
 - **DNS:** Pi-hole (automatic for VPN clients)
-- **Hostname Resolution:** VPN clients can ping each other by hostname
-- **Hosts File:** `/etc/wireguard/hosts` (auto-managed)
+- **Hostname Resolution:** VPN hostnames resolve through Pi-hole; client-to-client traffic remains isolated
+- **Hosts File:** `/etc/wireguard-dns/hosts` (root-owned, readable by FTL; keys remain private)
 - **Port:** 51820 UDP (configurable)
+
+The manager repairs missing WireGuard DNS files and directories without exposing private keys. If public-IP detection fails while adding a client, it prompts for an endpoint instead of exiting silently. See [VPN hostname resolution and permissions](docs/INSTALL.md#vpn-client-hostname-resolution) for recovery details.
 
 ---
 
@@ -318,9 +372,22 @@ sudo bash /scripts/Finished/wireguard-manager.sh
 
 ### Progressive Fail2Ban
 
+- SSH and repeat-offender jails are enabled. The Pi-hole web jail is **opt-in** because FTL v6.9 access logging requires API debugging; see [configuration and logging precautions](docs/INSTALL.md#fail2ban).
 - **First Ban:** 3 failed attempts → 25 minutes
-- **Second Level:** 3 bans in 24 hours → 7 days
-- **Permanent Ban:** 2 recidive bans → permanent
+- **Second Level:** 3 bans in 90 days → 7 days
+- **Permanent Ban:** 2 recidive bans in one year → permanent
+
+### Compatibility checks
+
+The scripts target FTL v6.9 / Core v6.6 / Web v6.6.1. Run isolated regression tests with Python 3 and Bash:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Tests use temporary files and mocked system services; they do not install Pi-hole or change the host's network configuration. On Windows, Git Bash is detected automatically, or set `TEST_BASH` to its executable. Live Linux DNS, service and Fail2Ban checks are still required.
+
+Optionally set `FAIL2BAN_TEST_SOURCE` to a Fail2Ban source checkout to also validate filter includes and interpolation using its configuration parser.
 
 ### SSH Hardening
 
@@ -328,6 +395,26 @@ sudo bash /scripts/Finished/wireguard-manager.sh
 - User-based access control (`AllowUsers`)
 - Config backup and validation
 - Optional MFA with Google Authenticator
+
+### YubiKey FIDO2 SSH Authentication
+
+Configure an Azure Ubuntu VM or a local Raspberry Pi independently of the main installer:
+
+```bash
+# Administrator:
+sudo bash scripts/ssh-yubikey.sh setup
+
+# Then, back in the SAME account's shell WITHOUT adding sudo:
+bash scripts/ssh-yubikey.sh configure --host your-server-address
+bash scripts/ssh-yubikey.sh enroll --public-key ~/yubikey.pub
+```
+
+Root setup installs/configures OpenSSH; regular users configure enrollment
+details and register their own keys without sudo. Setup preserves the original
+sudo caller as the target; no second account is needed. Register a client-generated FIDO2 public
+key, test a new session, then optionally enforce YubiKey-only login for that
+account. Existing login methods remain available until explicit enforcement.
+See [SSH-YUBIKEY.md](docs/SSH-YUBIKEY.md) for client setup and recovery.
 
 ### Unattended Security Updates
 
@@ -475,12 +562,38 @@ This project consolidates and enhances multiple Pi-hole deployment tools into a 
 
 ---
 
-## Following Universal Constants
+## File Headers, Dates, and Versions
 
-- **UC-001:** Code clarity over cleverness
-- **UC-002:** Meaningful naming conventions
-- **UC-003:** ISO 8601 date format (YYYY-MM-DD)
-- **UC-004:** Professional communication
+Apply these rules to every future changeset, including AI-assisted changes:
+
+- Every maintained script, test, document, configuration, and template must have
+  a format-appropriate header containing its title, `File`, `Created`,
+  `Last Modified` (or `Last Updated`), and `Version`. Include a concise description
+  and usage instructions where applicable. Keep shell shebangs on the first line.
+- Preserve the original creation date. When adding a file, use its creation date;
+  when editing a file, update its modification date to today's `YYYY-MM-DD`.
+- Increment the file's patch version whenever it changes, including header-only,
+  configuration, and template changes: for example, `1.0.0` becomes `1.0.1`.
+  Keep runtime version constants and repeated version/date metadata consistent
+  with the header. Dependency versions are separate and must not be changed merely
+  to satisfy this rule.
+- Do not add the Universal Constants/UC-001 through UC-004 boilerplate to headers.
+- Exclude blocklist/allowlist/regex data and binary/encrypted assets from header
+  insertion; do not corrupt their formats or cryptographic contents.
+- Before finishing, verify header completeness, current modification dates, and
+  version increments for every edited maintained file, then run relevant checks.
+
+### Development-only Verification
+
+The `tests/` directory is for local AI/development verification only, not a
+deployment payload or runtime dependency. Installers, bootstrap/updater downloads,
+cron jobs, deployed scripts, and generated system scripts must not download,
+copy, invoke, or link to these test files or their runners. Keep future deployment
+manifests limited to production tools and required configuration/data.
+
+Bash syntax validation of downloaded production scripts is an installation
+safety check, not execution of the development test suite. The optional
+`test.conf`/trial-list setting controls DNS list data, not these local tests.
 
 ---
 

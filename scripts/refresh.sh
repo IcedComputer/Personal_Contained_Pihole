@@ -3,113 +3,97 @@
 # Script Refresh Manager
 # File: refresh.sh
 # Created: 2020-07-25
-# Last Modified: 2026-04-06
-# Version: 1.0.1
+# Last Modified: 2026-11-30
+# Version: 1.0.2
 #
-# Description: Updates management scripts from repository
-#              Downloads latest versions of updates.sh and Research.sh
-#              Ensures local scripts are current
-#
-# Following Universal Constants:
-# - UC-001: Code clarity over cleverness
-# - UC-002: Meaningful naming conventions
-# - UC-003: ISO 8601 date format
-# - UC-004: Professional communication
+# Description: Stages matching GPG support before publishing the new update manager.
+#              Validates downloads and rolls back failed bundle publication
 #
 # Usage: sudo bash refresh.sh
-#
 
 set -euo pipefail
-
-# ============================================================================
-# CONFIGURATION
-# ============================================================================
 
 readonly FINISHED=/scripts/Finished
 readonly TEMPDIR=/scripts/temp
 readonly REPO_BASE="https://raw.githubusercontent.com/IcedComputer/Personal_Contained_Pihole/master"
+staging=""
+retain_staging=false
 
-# ============================================================================
-# FUNCTIONS
-# ============================================================================
+log() { printf '[%s] %s\n' "$(date +'%Y-%m-%d %H:%M:%S')" "$*"; }
+log_error() { log "ERROR: $*" >&2; }
 
-log() {
-    echo "[$(date +'%Y-%m-%d %H:%M:%S')] $*"
-}
-
-log_success() {
-    printf "\033[0;32m[$(date +'%Y-%m-%d %H:%M:%S')] ✓ %s\033[0m\n" "$*"
-}
-
-log_error() {
-    printf "\033[1;31m[$(date +'%Y-%m-%d %H:%M:%S')] ✗ ERROR: %s\033[0m\n" "$*"
-}
-
-# Download only updates.sh (updates.sh will handle all other scripts)
-function download()
-{
-	log "Downloading updated updates.sh from repository..."
-	
-	# Download updates.sh
-	curl --tlsv1.3 -f -o "$TEMPDIR/updates.sh" "$REPO_BASE/scripts/updates.sh" || {
-		log_error "Failed to download updates.sh"
-		return 1
-	}
-	log_success "Downloaded updates.sh"
-
-}
-
-
-# Install updates.sh only
-function move()
-{
-	log "Installing updated script..."
-	
-	if [[ -f "$TEMPDIR/updates.sh" ]]; then
-		chmod 755 "$TEMPDIR/updates.sh"
-		mv "$TEMPDIR/updates.sh" "$FINISHED/updates.sh"
-		log_success "Installed updates.sh"
-	else
-		log_error "updates.sh not found in temp directory"
-		return 1
-	fi
-	
-	log_success "Script refresh complete!"
-	log ""
-	log "Run 'sudo bash $FINISHED/updates.sh refresh' to update all other scripts"
-}
-
-#### START ######
-# TEMPORARY FUNCTION: Ensures the new lists directory exists with correct permissions.
-# This is needed for systems installed before the LISTS_DIR migration.
-# This function can be deleted once all deployed systems have been updated.
-ensure_lists_dir() {
-    local lists_dir="/scripts/Finished/CONFIG/lists"
-
-    if [[ -d "$lists_dir" ]]; then
-        local perms
-        perms=$(stat -c '%a' "$lists_dir" 2>/dev/null)
-        if [[ "$perms" == "755" ]]; then
-            log "Lists directory already exists with correct permissions (755)"
-            return 0
-        else
-            log "Lists directory exists but has permissions $perms, fixing to 755..."
-            chmod 755 "$lists_dir"
-            log_success "Fixed permissions on $lists_dir"
+restore_bundle() {
+    local name temporary failed=0
+    for name in "${installed[@]}"; do
+        if [[ -f "$staging/previous/$name" ]]; then
+            temporary=$(mktemp "$FINISHED/.restore.XXXXXX") || {
+                log_error "Cannot stage rollback for $name"
+                failed=1
+                continue
+            }
+            if ! cp -p "$staging/previous/$name" "$temporary" ||
+               ! mv -f "$temporary" "$FINISHED/$name"; then
+                rm -f "$temporary"
+                log_error "Rollback failed for $name"
+                failed=1
+            fi
+        elif ! rm -f "$FINISHED/$name"; then
+            log_error "Cannot remove newly installed $name during rollback"
+            failed=1
         fi
-    else
-        log "Lists directory does not exist, creating..."
-        mkdir -p "$lists_dir"
-        chmod 755 "$lists_dir"
-        log_success "Created $lists_dir with permissions 755"
+    done
+    if (( failed )); then
+        retain_staging=true
+        log_error "Recovery files retained at $staging"
+        return 1
     fi
 }
-#### END ######
 
-# ============================================================================
-# MAIN
-# ============================================================================
+main() {
+    local name temporary mode
+    local -a installed=()
+    local -a bundle=(gpg-credentials.sh gpg-rotate.sh updates.sh)
+    mkdir -p "$TEMPDIR" "$FINISHED/CONFIG/lists"
+    staging=$(mktemp -d "$TEMPDIR/bootstrap.XXXXXX")
+    trap 'if [[ "$retain_staging" == false ]]; then rm -rf -- "$staging"; fi' EXIT
+    mkdir "$staging/previous"
+    for name in "${bundle[@]}"; do
+        if [[ -L "$FINISHED/$name" ]] ||
+           ! curl --tlsv1.3 --fail --location --connect-timeout 10 --max-time 60 \
+             --retry 2 -o "$staging/$name" "$REPO_BASE/scripts/$name" ||
+           [[ ! -s "$staging/$name" ]] || ! bash -n "$staging/$name"; then
+            log_error "Failed to stage $name; installed bundle unchanged"
+            return 1
+        fi
+        if [[ -e "$FINISHED/$name" ]]; then
+            cp -p "$FINISHED/$name" "$staging/previous/$name"
+        fi
+    done
+    if ! bash -c 'source "$1"; declare -F gpg_decrypt_managed_file >/dev/null' \
+         bash "$staging/gpg-credentials.sh"; then
+        log_error "Staged GPG helper lacks the required decryption API"
+        return 1
+    fi
+    # Keep the new consumer last; the helper retains its legacy entry points.
+    for name in "${bundle[@]}"; do
+        mode=755
+        [[ "$name" != gpg-credentials.sh ]] || mode=644
+        temporary=""
+        if ! temporary=$(mktemp "$FINISHED/.${name}.XXXXXX") ||
+           ! install -m "$mode" "$staging/$name" "$temporary" ||
+           ! mv -f "$temporary" "$FINISHED/$name"; then
+            rm -f "$temporary"
+            log_error "Failed to publish $name; restoring the previous bundle"
+            restore_bundle || return 1
+            return 1
+        fi
+        installed+=("$name")
+        log "Installed: $name"
+    done
+    rm -rf -- "$staging"
+    trap - EXIT
+    log "Update manager and matching GPG support refreshed"
+    log "Run 'sudo bash $FINISHED/updates.sh refresh' to update the remaining tools"
+}
 
-ensure_lists_dir
-download
-move
+main "$@"

@@ -2,6 +2,9 @@
 # Pi-hole + VPN Installer Configuration Example: Azure Cloud Deployment
 # File: installer.conf.azure
 # Category: Example Configuration
+# Created: 2025-12-07
+# Last Modified: 2026-11-30
+# Version: 1.0.1
 # 
 # Description:
 #   Azure VM deployment with security focus and WireGuard VPN.

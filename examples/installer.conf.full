@@ -2,6 +2,9 @@
 # Pi-hole + VPN Installer Configuration Example: Full Protection
 # File: installer.conf.full
 # Category: Example Configuration
+# Created: 2025-12-07
+# Last Modified: 2026-11-30
+# Version: 1.0.1
 # 
 # Description:
 #   Full protection profile with all blocklists and comprehensive filtering.

@@ -3,8 +3,8 @@
 # WireGuard VPN Client Manager
 # File: wireguard-manager.sh
 # Created: 2025-12-07
-# Last Modified: 2026-11-29
-# Version: 1.1.1
+# Last Modified: 2026-11-30
+# Version: 1.1.2
 #
 # Description: User-friendly manager for WireGuard VPN clients
 #              Mimics PiVPN functionality with menu-driven interface
@@ -726,6 +726,17 @@ list_clients() {
     else
         echo -e "${COLOR_GREEN}Client Name          IP Address       Created              Status    ${COLOR_RESET}"
         echo "──────────────────────────────────────────────────────────────────────────────"
+        local runtime_available=false runtime peer timestamp
+        local -A handshakes=()
+        if runtime=$(wg show wg0 latest-handshakes); then
+            runtime_available=true
+            while read -r peer timestamp; do
+                [[ -n "$peer" && "$timestamp" =~ ^[0-9]+$ ]] || continue
+                handshakes[$peer]="$timestamp"
+            done <<< "$runtime"
+        else
+            log_warning "Cannot read live handshakes; connection status is unavailable"
+        fi
         
         for conf in "${CLIENTS_DIR}"/*.conf; do
             [[ ! -f "${conf}" ]] && continue
@@ -734,8 +745,11 @@ list_clients() {
             local ip=$(grep "^Address" "${conf}" | awk '{print $3}' | cut -d'/' -f1)
             local created=$(grep "# Created:" "${conf}" | cut -d' ' -f3)
             
-            # Get client public key from config (stored in comment)
-            local client_pubkey=$(grep "^# ClientPublicKey:" "${conf}" | awk '{print $3}')
+            local client_pubkey
+            if ! client_pubkey=$(get_client_public_key "$conf"); then
+                log_warning "Cannot determine public key for ${name}; skipping status"
+                continue
+            fi
             
             # Check if client is in server config
             local in_config="No"
@@ -746,12 +760,16 @@ list_clients() {
             # Check if client has active connection
             local status="${COLOR_YELLOW}Configured${COLOR_RESET}"
             if [[ "${in_config}" == "Yes" ]]; then
-                if wg show wg0 2>/dev/null | grep -A 5 "${client_pubkey}" | grep -q "latest handshake"; then
-                    local handshake_time=$(wg show wg0 peer "${client_pubkey}" latest-handshake 2>/dev/null | awk '{print $1}')
+                if [[ "$runtime_available" == false ]]; then
+                    status="${COLOR_YELLOW}Unavailable${COLOR_RESET}"
+                elif [[ -z "${handshakes[$client_pubkey]+present}" ]]; then
+                    status="${COLOR_YELLOW}Not Active${COLOR_RESET}"
+                elif [[ "${handshakes[$client_pubkey]:-0}" != 0 ]]; then
+                    local handshake_time="${handshakes[$client_pubkey]}"
                     local current_time=$(date +%s)
-                    local time_diff=$((current_time - handshake_time))
+                    local time_diff=$((current_time - 10#$handshake_time))
                     
-                    if [[ ${time_diff} -lt 300 ]]; then  # Active within last 5 minutes
+                    if (( time_diff >= 0 && time_diff < 300 )); then
                         status="${COLOR_GREEN}Connected${COLOR_RESET}"
                     else
                         status="${COLOR_YELLOW}Idle${COLOR_RESET}"
@@ -771,6 +789,8 @@ list_clients() {
         echo -e "  ${COLOR_GREEN}Connected${COLOR_RESET}      - Client actively connected"
         echo -e "  ${COLOR_YELLOW}Idle${COLOR_RESET}           - Client configured but not connected recently"
         echo -e "  ${COLOR_BLUE}Ready${COLOR_RESET}          - Client in server config, never connected"
+        echo -e "  ${COLOR_YELLOW}Not Active${COLOR_RESET}     - Configured peer is absent from the live interface"
+        echo -e "  ${COLOR_YELLOW}Unavailable${COLOR_RESET}    - Runtime status could not be queried"
         echo -e "  ${COLOR_RED}Not in Config${COLOR_RESET}  - Client file exists but not in server config"
     fi
     
@@ -927,22 +947,34 @@ show_statistics() {
     echo "Active Connections:"
     echo "────────────────────────────────────────────────────────────"
     
-    local peer_count=$(wg show wg0 peers | wc -l)
+    local peers endpoints transfers handshakes
+    if ! peers=$(wg show wg0 peers) ||
+       ! endpoints=$(wg show wg0 endpoints) ||
+       ! transfers=$(wg show wg0 transfer) ||
+       ! handshakes=$(wg show wg0 latest-handshakes); then
+        log_error "Cannot read WireGuard runtime statistics"
+        return 1
+    fi
+    local peer_count=0 peer
+    while IFS= read -r peer; do
+        [[ -z "$peer" ]] || ((++peer_count))
+    done <<< "$peers"
     echo "Total Peers: ${peer_count}"
     
     if [[ ${peer_count} -gt 0 ]]; then
         echo ""
         while IFS= read -r peer; do
-            local endpoint=$(wg show wg0 peer "${peer}" endpoint 2>/dev/null || echo "N/A")
-            local transfer=$(wg show wg0 peer "${peer}" transfer 2>/dev/null || echo "N/A")
-            local handshake=$(wg show wg0 peer "${peer}" latest-handshake 2>/dev/null || echo "Never")
+            local endpoint transfer handshake
+            endpoint=$(awk -v key="$peer" '$1 == key { print $2; exit }' <<< "$endpoints")
+            transfer=$(awk -v key="$peer" '$1 == key { print $2, $3; exit }' <<< "$transfers")
+            handshake=$(awk -v key="$peer" '$1 == key { print $2; exit }' <<< "$handshakes")
             
             echo "Peer: ${peer:0:16}..."
-            echo "  Endpoint: ${endpoint}"
-            echo "  Transfer: ${transfer}"
-            echo "  Last Handshake: ${handshake}"
+            echo "  Endpoint: ${endpoint:-Unavailable (peer changed during query)}"
+            echo "  Transfer (received/sent bytes): ${transfer:-Unavailable (peer changed during query)}"
+            echo "  Last Handshake (epoch seconds; 0 means never): ${handshake:-Unavailable (peer changed during query)}"
             echo ""
-        done < <(wg show wg0 peers)
+        done <<< "$peers"
     fi
     
     echo ""

@@ -2,6 +2,9 @@
 # Pi-hole + VPN Installer Configuration Example: Raspberry Pi
 # File: installer.conf.rpi
 # Category: Example Configuration
+# Created: 2025-12-07
+# Last Modified: 2026-11-30
+# Version: 1.0.1
 # 
 # Description:
 #   Optimized configuration for Raspberry Pi deployment.

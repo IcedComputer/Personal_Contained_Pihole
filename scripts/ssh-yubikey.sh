@@ -3,18 +3,12 @@
 # YubiKey SSH Authentication Manager
 # File: ssh-yubikey.sh
 # Created: 2026-11-11
-# Last Modified: 2026-11-11
-# Version: 1.1.1
+# Last Modified: 2026-11-30
+# Version: 1.1.2
 #
 # Description: Standalone FIDO2 SSH setup for Ubuntu Server and Raspberry Pi OS
 #              Installs OpenSSH and generates client enrollment instructions
 #              Supports public-key registration, staged enforcement, and recovery
-#
-# Following Universal Constants:
-# - UC-001: Code clarity over cleverness
-# - UC-002: Meaningful naming conventions
-# - UC-003: ISO 8601 date format
-# - UC-004: Professional communication
 #
 # Usage: bash ssh-yubikey.sh COMMAND [OPTIONS]
 #

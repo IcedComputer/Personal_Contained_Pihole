@@ -3,17 +3,11 @@
 # Pi-hole Log Research Tool
 # File: Research.sh
 # Created: 2020-07-25
-# Last Modified: 2026-11-11
-# Version: 2.0.1
+# Last Modified: 2026-11-30
+# Version: 2.0.2
 #
 # Description: Analyzes Pi-hole logs to categorize DNS queries and blocks
 #              Generates reports on allowed, regex-blocked, and blocklist-blocked domains
-#
-# Following Universal Constants:
-# - UC-001: Code clarity over cleverness
-# - UC-002: Meaningful naming conventions
-# - UC-003: ISO 8601 date format
-# - UC-004: Professional communication
 #
 # Usage: sudo bash Research.sh
 #
