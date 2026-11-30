@@ -3,7 +3,7 @@
 # WireGuard VPN Client Manager
 # File: wireguard-manager.sh
 # Created: 2025-12-07
-# Last Modified: 2026-11-11
+# Last Modified: 2026-11-29
 # Version: 1.1.1
 #
 # Description: User-friendly manager for WireGuard VPN clients
@@ -80,52 +80,130 @@ check_wireguard() {
 }
 
 prepare_wireguard_dns() {
-    if [[ -L "${WIREGUARD_DNS_DIR}" || -L "${WIREGUARD_HOSTS}" || -L "${WIREGUARD_DNS_CONFIG}" ]]; then
+    local dnsmasq_dir="${WIREGUARD_DNS_CONFIG%/*}" temp_file conf name client_ip octet
+    local dns_changed=false
+    if [[ -L "${WIREGUARD_DIR}" || -L "${CLIENTS_DIR}" || -L "${CONFIG_FILE}" ||
+          -L "$dnsmasq_dir" || -L "${WIREGUARD_DNS_DIR}" ||
+          -L "${WIREGUARD_HOSTS}" || -L "${WIREGUARD_DNS_CONFIG}" ]]; then
         log_error "Refusing symlinked WireGuard DNS paths"
         return 1
     fi
-    if [[ ! -f "${WIREGUARD_DNS_CONFIG}" ]]; then
-        log_error "Missing WireGuard DNS configuration: ${WIREGUARD_DNS_CONFIG}"
+    if [[ -e "${WIREGUARD_DNS_CONFIG}" && ! -f "${WIREGUARD_DNS_CONFIG}" ]]; then
+        log_error "WireGuard DNS configuration is not a regular file: ${WIREGUARD_DNS_CONFIG}"
         return 1
     fi
-    if ! grep -Fxq "addn-hosts=${WIREGUARD_HOSTS}" "${WIREGUARD_DNS_CONFIG}" &&
+    if [[ -f "${WIREGUARD_DNS_CONFIG}" ]] &&
+       ! grep -Fxq "addn-hosts=${WIREGUARD_HOSTS}" "${WIREGUARD_DNS_CONFIG}" &&
        ! grep -Fxq "addn-hosts=${WIREGUARD_DIR}/hosts" "${WIREGUARD_DNS_CONFIG}"; then
         log_error "Unexpected addn-hosts configuration; update ${WIREGUARD_DNS_CONFIG} to use ${WIREGUARD_HOSTS}"
         return 1
     fi
 
     # Publish only hostname mappings; keep all key material under the private directory.
-    install -d -o root -g root -m 755 "${WIREGUARD_DNS_DIR}" || return 1
+    if ! install -d -o root -g root -m 755 "$dnsmasq_dir" "${WIREGUARD_DNS_DIR}"; then
+        log_error "Cannot prepare DNS directories; check directory permissions and filesystem access"
+        return 1
+    fi
     if [[ ! -e "${WIREGUARD_HOSTS}" ]]; then
-        if [[ ! -f "${WIREGUARD_DIR}/hosts" || -L "${WIREGUARD_DIR}/hosts" ]]; then
-            log_error "No regular WireGuard hosts file available to migrate"
+        if [[ -L "${WIREGUARD_DIR}/hosts" ||
+              ( -e "${WIREGUARD_DIR}/hosts" && ! -f "${WIREGUARD_DIR}/hosts" ) ]]; then
+            log_error "Legacy WireGuard hosts path is not a regular, non-symlinked file"
             return 1
         fi
-        install -o root -g root -m 644 "${WIREGUARD_DIR}/hosts" "${WIREGUARD_HOSTS}" || return 1
-        log_success "Copied legacy hostname mappings to ${WIREGUARD_HOSTS}"
+        if [[ -f "${WIREGUARD_DIR}/hosts" ]]; then
+            if ! install -o root -g root -m 644 "${WIREGUARD_DIR}/hosts" "${WIREGUARD_HOSTS}"; then
+                log_error "Failed to copy legacy WireGuard hostname mappings"
+                return 1
+            fi
+            log_success "Copied legacy hostname mappings to ${WIREGUARD_HOSTS}"
+        else
+            temp_file=$(mktemp "${WIREGUARD_HOSTS}.tmp.XXXXXX") || {
+                log_error "Cannot create a temporary WireGuard hosts file"
+                return 1
+            }
+            if ! (
+                printf '# WireGuard VPN Client Hostnames\n%s wg-server\n' "${WIREGUARD_SERVER_IP}" || exit 1
+                for conf in "${CLIENTS_DIR}"/*.conf; do
+                    [[ -e "$conf" || -L "$conf" ]] || continue
+                    name="${conf##*/}"
+                    name="${name%.conf}"
+                    if [[ ! -f "$conf" || -L "$conf" || ! "$name" =~ ^[a-zA-Z0-9_-]{1,32}$ ]]; then
+                        log_error "Cannot rebuild hostname from unsafe client configuration: $conf" >&2
+                        exit 1
+                    fi
+                    if ! client_ip=$(read_wireguard_interface_setting "$conf" Address); then
+                        log_error "Cannot rebuild hostname: missing or ambiguous Address in $conf" >&2
+                        exit 1
+                    fi
+                    client_ip="${client_ip%%/*}"
+                    octet="${client_ip#"${WIREGUARD_SERVER_NETWORK}."}"
+                    if [[ "$client_ip" != "${WIREGUARD_SERVER_NETWORK}."* || ! "$octet" =~ ^[0-9]{1,3}$ ]] ||
+                       (( 10#$octet < 2 || 10#$octet > 254 )); then
+                        log_error "Cannot rebuild hostname: invalid client Address in $conf" >&2
+                        exit 1
+                    fi
+                    printf '%s %s\n' "$client_ip" "$name" || exit 1
+                done
+            ) > "$temp_file" ||
+               ! chown root:root "$temp_file" ||
+               ! chmod 644 "$temp_file" ||
+               ! mv "$temp_file" "${WIREGUARD_HOSTS}"; then
+                rm -f "$temp_file"
+                log_error "Failed to rebuild WireGuard hostname mappings"
+                return 1
+            fi
+            log_success "Rebuilt missing WireGuard hosts file from client configurations"
+        fi
+        dns_changed=true
     fi
     if [[ ! -f "${WIREGUARD_HOSTS}" ]]; then
         log_error "WireGuard hosts path is not a regular file: ${WIREGUARD_HOSTS}"
         return 1
     fi
-    chown root:root "${WIREGUARD_HOSTS}" || return 1
-    chmod 644 "${WIREGUARD_HOSTS}" || return 1
+    if ! chown root:root "${WIREGUARD_HOSTS}" || ! chmod 644 "${WIREGUARD_HOSTS}"; then
+        log_error "Cannot set WireGuard hosts file permissions"
+        return 1
+    fi
 
-    if grep -Fxq "addn-hosts=${WIREGUARD_DIR}/hosts" "${WIREGUARD_DNS_CONFIG}"; then
-        sed -i "s|^addn-hosts=${WIREGUARD_DIR}/hosts$|addn-hosts=${WIREGUARD_HOSTS}|" "${WIREGUARD_DNS_CONFIG}" || return 1
-        if ! systemctl restart pihole-FTL; then
-            if ! sed -i "s|^addn-hosts=${WIREGUARD_HOSTS}$|addn-hosts=${WIREGUARD_DIR}/hosts|" "${WIREGUARD_DNS_CONFIG}"; then
-                log_error "Could not restore the legacy DNS path after restart failure"
-            fi
-            log_error "FTL restart failed; fix FTL and retry DNS migration"
+    if [[ ! -f "${WIREGUARD_DNS_CONFIG}" ]]; then
+        temp_file=$(mktemp "${WIREGUARD_DNS_CONFIG}.tmp.XXXXXX") || {
+            log_error "Cannot create a temporary WireGuard DNS configuration"
+            return 1
+        }
+        if ! printf '# WireGuard VPN DNS Configuration\ninterface=wg0\nno-dhcp-interface=wg0\naddn-hosts=%s\n' \
+             "${WIREGUARD_HOSTS}" > "$temp_file" ||
+           ! chown root:root "$temp_file" ||
+           ! chmod 644 "$temp_file" ||
+           ! mv "$temp_file" "${WIREGUARD_DNS_CONFIG}"; then
+            rm -f "$temp_file"
+            log_error "Failed to recreate WireGuard DNS configuration"
             return 1
         fi
-        log_success "Migrated WireGuard DNS configuration"
+        dns_changed=true
+        log_success "Recreated missing WireGuard DNS configuration"
+    elif grep -Fxq "addn-hosts=${WIREGUARD_DIR}/hosts" "${WIREGUARD_DNS_CONFIG}"; then
+        if ! sed -i "s|^addn-hosts=${WIREGUARD_DIR}/hosts$|addn-hosts=${WIREGUARD_HOSTS}|" "${WIREGUARD_DNS_CONFIG}"; then
+            log_error "Failed to migrate WireGuard DNS configuration"
+            return 1
+        fi
+        dns_changed=true
+    fi
+    if ! chown root:root "${WIREGUARD_DNS_CONFIG}" || ! chmod 644 "${WIREGUARD_DNS_CONFIG}"; then
+        log_error "Cannot set WireGuard DNS configuration permissions"
+        return 1
+    fi
+    if [[ "$dns_changed" == true ]] || ! systemctl is-active --quiet pihole-FTL; then
+        if ! systemctl restart pihole-FTL; then
+            log_error "DNS files saved, but FTL restart failed; fix FTL and retry DNS setup"
+            return 1
+        fi
+        log_success "WireGuard DNS setup repaired"
     fi
 }
 
 update_client_hostname() {
     local name="$1" ip="${2:-}" temp_file
+    prepare_wireguard_dns || return 1
     if [[ -L "${WIREGUARD_DNS_DIR}" || -L "${WIREGUARD_HOSTS}" || ! -f "${WIREGUARD_HOSTS}" ]]; then
         log_error "WireGuard hosts file must be a regular file in a non-symlinked DNS directory"
         return 1
@@ -151,19 +229,27 @@ update_client_hostname() {
     fi
 }
 
+read_wireguard_interface_setting() {
+    awk -F= -v setting="$2" '
+        /^[[:space:]]*\[/ { interface = ($0 ~ /^[[:space:]]*\[Interface\][[:space:]]*$/) }
+        interface && index($0, "=") {
+            key = $1
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+            if (key == setting) {
+                sub(/^[^=]*=[[:space:]]*/, "")
+                sub(/[[:space:]]+$/, "")
+                print
+                count++
+            }
+        }
+        END { if (count != 1) exit 1 }
+    ' "$1"
+}
+
 get_client_public_key() {
     local private_key public_key
     # A client's [Peer] PublicKey belongs to the server, not to the client.
-    if ! private_key=$(awk '
-        /^[[:space:]]*\[/ { interface = ($0 ~ /^[[:space:]]*\[Interface\][[:space:]]*$/) }
-        interface && /^[[:space:]]*PrivateKey[[:space:]]*=/ {
-            sub(/^[^=]*=[[:space:]]*/, "")
-            sub(/[[:space:]]+$/, "")
-            print
-            count++
-        }
-        END { if (count != 1) exit 1 }
-    ' "$1") || [[ -z "$private_key" ]]; then
+    if ! private_key=$(read_wireguard_interface_setting "$1" PrivateKey) || [[ -z "$private_key" ]]; then
         log_error "Cannot read exactly one client private key from $1" >&2
         return 1
     fi
@@ -269,7 +355,7 @@ add_client() {
 }
 
 manual_add_client() {
-    read -p "Enter client name (alphanumeric only, max 32 chars): " client_name
+    read -r -p "Enter client name (alphanumeric only, max 32 chars): " client_name
     
     # Validate client name
     if [[ ! "${client_name}" =~ ^[a-zA-Z0-9_-]+$ ]]; then
@@ -287,46 +373,63 @@ manual_add_client() {
     fi
     
     # Check if client already exists
-    if [[ -f "${CLIENTS_DIR}/${client_name}.conf" ]]; then
+    if [[ -e "${CLIENTS_DIR}/${client_name}.conf" || -L "${CLIENTS_DIR}/${client_name}.conf" ]]; then
         log_error "Client '${client_name}' already exists"
         sleep 2
         show_menu
         return
     fi
     
+    if [[ -L "${WIREGUARD_DIR}" || -L "${CLIENTS_DIR}" ||
+          -L "${CONFIG_FILE}" || -L "${WIREGUARD_DIR}/server-public.key" ]]; then
+        log_error "Refusing symlinked WireGuard key/configuration paths"
+        return 1
+    fi
+    prepare_wireguard_dns || return 1
+    if ! install -d -o root -g root -m 700 "${WIREGUARD_DIR}" "${CLIENTS_DIR}"; then
+        log_error "Cannot prepare private WireGuard directories; check permissions and filesystem access"
+        return 1
+    fi
     log_info "Generating keys for ${client_name}..."
     
-    local previous_umask
-    previous_umask=$(umask)
-    # Key-bearing files must be private from creation, not only after chmod.
-    umask 077
-    mkdir -p "${CLIENTS_DIR}"
-    chmod 700 "${CLIENTS_DIR}"
-    
     local private_key public_key preshared_key
-    private_key=$(wg genkey)
-    public_key=$(wg pubkey <<< "${private_key}")
-    preshared_key=$(wg genpsk)  # Additional layer of security (post-quantum)
+    if ! private_key=$(wg genkey) ||
+       ! public_key=$(wg pubkey <<< "${private_key}") ||
+       ! preshared_key=$(wg genpsk); then
+        log_error "WireGuard key generation failed; no client was added"
+        return 1
+    fi
+    if [[ ! "$private_key" =~ ^[A-Za-z0-9+/]{43}=$ ||
+          ! "$public_key" =~ ^[A-Za-z0-9+/]{43}=$ ||
+          ! "$preshared_key" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+        log_error "WireGuard returned invalid key material; no client was added"
+        return 1
+    fi
     
     # Get server info
     local server_public_key
     if [[ -f "${WIREGUARD_DIR}/server-public.key" ]]; then
-        server_public_key=$(cat "${WIREGUARD_DIR}/server-public.key")
+        if ! server_public_key=$(cat "${WIREGUARD_DIR}/server-public.key"); then
+            log_error "Cannot read the server public key; no client was added"
+            return 1
+        fi
     else
-        # Extract from config if not in separate file. Same here-string pattern
-        # to keep the server's private key out of process argv.
-        local server_private
-        server_private=$(grep "^PrivateKey" "${CONFIG_FILE}" | awk '{print $3}')
-        server_public_key=$(wg pubkey <<< "${server_private}")
-        unset server_private
+        server_public_key=$(get_client_public_key "${CONFIG_FILE}") || return 1
+    fi
+    if [[ ! "$server_public_key" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+        log_error "Invalid server public key; no client was added"
+        return 1
     fi
     
     # Get server endpoint (public IP)
     local server_endpoint
     # Try multiple methods to get public IP (TLS 1.3 enforced for security)
-    server_endpoint=$(curl -s --tlsv1.3 --max-time 5 https://api.ipify.org 2>/dev/null || \
-                      curl -s --tlsv1.3 --max-time 5 https://icanhazip.com 2>/dev/null || \
-                      curl -s --tlsv1.3 --max-time 5 https://ifconfig.me 2>/dev/null)
+    if ! server_endpoint=$(curl -fsS --tlsv1.3 --max-time 5 https://api.ipify.org 2>/dev/null || \
+                           curl -fsS --tlsv1.3 --max-time 5 https://icanhazip.com 2>/dev/null || \
+                           curl -fsS --tlsv1.3 --max-time 5 https://ifconfig.me 2>/dev/null); then
+        log_warning "Public IP lookup failed (network, TLS, or HTTP error)"
+        server_endpoint=""
+    fi
     
     # Validate that the response is actually an IPv4 / IPv6 / DNS hostname.
     # An external IP-echo service returning attacker-controlled text would
@@ -344,7 +447,7 @@ manual_add_client() {
 
     if [[ -z "${server_endpoint}" ]]; then
         log_warning "Could not detect public IP automatically"
-        read -p "Enter server public IP or hostname: " server_endpoint
+        read -r -p "Enter server public IP or hostname: " server_endpoint
         # Re-validate user input with the same rules
         if [[ ! "${server_endpoint}" =~ $_ip_re ]] \
             && [[ ! "${server_endpoint}" =~ $_v6_re ]] \
@@ -356,7 +459,16 @@ manual_add_client() {
         fi
     fi
     
-    local server_port=$(grep "^ListenPort" "${CONFIG_FILE}" | awk '{print $3}')
+    local server_port
+    if ! server_port=$(read_wireguard_interface_setting "${CONFIG_FILE}" ListenPort) ||
+       [[ ! "$server_port" =~ ^[0-9]{1,5}$ ]] ||
+       (( 10#$server_port < 1 || 10#$server_port > 65535 )); then
+        log_error "Missing or invalid server ListenPort; no client was added"
+        return 1
+    fi
+    if [[ "$server_endpoint" == *:* ]]; then
+        server_endpoint="[${server_endpoint}]"
+    fi
     
     # Get next available IP. -F (fixed string) prevents the dots in the
     # network prefix from being interpreted as regex metacharacters.
@@ -376,12 +488,18 @@ manual_add_client() {
     
     log_info "Assigned IP: ${client_ip}/32"
     
-    # Rename a private temporary file to avoid publishing a partial configuration.
-    local _tmp_server
-    _tmp_server=$(mktemp "${CONFIG_FILE}.tmp.XXXXXX")
-    {
-        cat "${CONFIG_FILE}"
-        cat <<EOF
+    # Stage both private files before publishing either configuration.
+    if ! (
+        umask 077
+        _tmp_server=$(mktemp "${CONFIG_FILE}.tmp.XXXXXX") || exit 1
+        _tmp_client=$(mktemp "${CLIENTS_DIR}/.${client_name}.tmp.XXXXXX") || {
+            rm -f "$_tmp_server"
+            exit 1
+        }
+        trap 'rm -f "$_tmp_server" "$_tmp_client"' EXIT
+        {
+            cat "${CONFIG_FILE}" &&
+            cat <<EOF
 
 # Client: ${client_name} (Created: $(date --iso-8601=seconds))
 [Peer]
@@ -390,12 +508,9 @@ PresharedKey = ${preshared_key}
 AllowedIPs = ${client_ip}/32
 
 EOF
-    } > "${_tmp_server}"
-    chmod 600 "${_tmp_server}"
-    mv "${_tmp_server}" "${CONFIG_FILE}"
+        } > "${_tmp_server}" || exit 1
 
-    # Create client config (umask 077 above ensures it is created mode 600)
-    cat > "${CLIENTS_DIR}/${client_name}.conf" <<EOF
+        cat > "${_tmp_client}" <<EOF
 # WireGuard Client Configuration: ${client_name}
 # Created: $(date --iso-8601=seconds)
 # Server: ${server_endpoint}:${server_port}
@@ -419,11 +534,20 @@ PersistentKeepalive = 25
 # Security: PersistentKeepalive maintains NAT mappings and detects dead peers
 # AllowedIPs = 0.0.0.0/0, ::/0 routes all traffic through VPN
 EOF
-
-    chmod 600 "${CLIENTS_DIR}/${client_name}.conf"
-    umask "$previous_umask"
+        if [[ $? -ne 0 ]] ||
+           ! chmod 600 "${_tmp_server}" "${_tmp_client}" ||
+           ! mv "${_tmp_client}" "${CLIENTS_DIR}/${client_name}.conf"; then
+            exit 1
+        fi
+        if ! mv "${_tmp_server}" "${CONFIG_FILE}"; then
+            rm -f "${CLIENTS_DIR}/${client_name}.conf"
+            exit 1
+        fi
+    ); then
+        log_error "Failed to save client configuration; check permissions and filesystem access"
+        return 1
+    fi
     
-    log_success "Client '${client_name}' created successfully"
     # Discard shell references once the keys have been written.
     unset private_key preshared_key
     log_info "Config file: ${CLIENTS_DIR}/${client_name}.conf"
@@ -436,14 +560,23 @@ EOF
         log_warning "WireGuard restart failed, trying manual method..."
         wg-quick down wg0 2>/dev/null || true
         sleep 1
-        wg-quick up wg0
+        if ! wg-quick up wg0; then
+            log_error "Client files saved, but WireGuard could not start; fix the service and restart WireGuard"
+            return 1
+        fi
     fi
     
     # Verify client was added
-    if wg show wg0 peers | grep -Fx -- "${public_key}" >/dev/null; then
+    local peers
+    if ! peers=$(wg show wg0 peers); then
+        log_error "Cannot verify live WireGuard peers; client files were saved, but setup is incomplete"
+        return 1
+    fi
+    if grep -Fxq -- "${public_key}" <<< "$peers"; then
         log_success "Client successfully added to WireGuard"
     else
-        log_warning "Client may not have been added correctly, check configuration"
+        log_error "Client files saved, but the peer is not active; check WireGuard and restart it"
+        return 1
     fi
     
     # Add hostname to hosts file for DNS resolution
