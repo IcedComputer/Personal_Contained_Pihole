@@ -7,7 +7,7 @@
 #
 # Created: 2020-07-03
 # Organized: 2025-12-07
-# Last Modified: 2026-10-22
+# Last Modified: 2026-12-01
 # Version: 1.0.1
 #
 # Description:
@@ -271,6 +271,7 @@ rainydaymarketing.g2afse.com
 redirect-1966248761.us-west-2.elb.amazonaws.com
 redirect.viglink.com
 report.dfs.glassboxdigital.io
+report.diagnostic.networking.aws.dev
 roomimg.stream.highwebmedia.com
 s10.device.marketingcloudapis.com
 sdkc.vervegroupinc.net
