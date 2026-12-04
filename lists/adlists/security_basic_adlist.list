@@ -47,7 +47,7 @@ https://raw.githubusercontent.com/AmnestyTech/investigations/master/2023-03-29_a
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2024-05-02_wintego_helios/domains.txt
 https://raw.githubusercontent.com/blocklistproject/Lists/master/malware.txt
 https://raw.githubusercontent.com/Firestorrrm/Minimal-Hosts-Blocker/master/malwarelist.txt
-https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/tif.txt
+https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main/adblock/tif.txt
 https://raw.githubusercontent.com/IcedComputer/Personal_Contained_Pihole/master/lists/blocks/MalBlock.blocklist
 https://raw.githubusercontent.com/RPiList/specials/master/Blocklisten/malware
 https://raw.githubusercontent.com/Ultimate-Hosts-Blacklist/quidsup_malicious-sites/master/domains.list
@@ -94,7 +94,7 @@ https://raw.githubusercontent.com/WillPresley/ZeroDot1_CoinBlockerList/refs/head
 
 ## DNS
 https://raw.githubusercontent.com/IcedComputer/Personal_Contained_Pihole/master/lists/blocks/dns.blocklist
-https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/doh.txt
+https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main/adblock/doh.txt
 
 ## NSO
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-07-18_nso/domains.txt
