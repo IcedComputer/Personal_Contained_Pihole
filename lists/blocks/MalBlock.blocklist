@@ -13,7 +13,7 @@
 # Description:
 #   Domains linked to malware distribution, phishing attacks, spam operations,
 #   and government tracking. Compiled from security reports, threat intelligence,
-#   and news sources. High-confidence malicious domains.
+#   and news sources. High-confidence malicious domains (at time of addition).
 #
 # Usage:
 #   Automatically loaded by Pi-hole during gravity updates
