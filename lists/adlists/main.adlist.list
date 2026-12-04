@@ -105,6 +105,7 @@ https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main/adblock/
 https://raw.githubusercontent.com/IcedComputer/Personal_Contained_Pihole/master/lists/blocks/MalBlock.blocklist
 https://raw.githubusercontent.com/RPiList/specials/master/Blocklisten/malware
 https://raw.githubusercontent.com/Ultimate-Hosts-Blacklist/quidsup_malicious-sites/master/domains.list
+https://raw.githubusercontent.com/Viranchee/CHEF-KOCH/refs/heads/master/Malware/CK's-Malware-FilterList.txt
 https://s3.amazonaws.com/lists.disconnect.me/simple_malvertising.txt
 https://v.firebog.net/hosts/Prigent-Malware.txt
 https://v.firebog.net/hosts/RPiList-Malware.txt
