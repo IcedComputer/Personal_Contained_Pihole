@@ -29,10 +29,11 @@ file:///scripts/Finished/CONFIG/encrypt.list
 
 ## International Propaganda / Fake News 
 https://raw.githubusercontent.com/dnsblocklistnet/blocklists/master/conspiracy.list
+https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main/adblock/fake.txt
 https://raw.githubusercontent.com/RPiList/specials/master/Blocklisten/Fake-Science
 https://raw.githubusercontent.com/RPiList/specials/master/Blocklisten/SupportingRussia
-https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/fakenews/hosts
 https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/fakenews-only/hosts
+https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/fakenews/hosts
 
 ## Domain Squatting
 https://raw.githubusercontent.com/RPiList/specials/master/Blocklisten/DomainSquatting1
@@ -53,6 +54,9 @@ https://raw.githubusercontent.com/d43m0nhLInt3r/socialblocklists/master/Tracking
 https://raw.githubusercontent.com/d43m0nhLInt3r/socialblocklists/master/WhatsAppblocklist/whatsappblocklist.txt
 https://raw.githubusercontent.com/Firestorrrm/Minimal-Hosts-Blocker/master/iosadlist.txt
 https://raw.githubusercontent.com/Firestorrrm/Minimal-Hosts-Blocker/master/youtubeads.txt
+https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main/adblock/light.txt
+https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main/adblock/native.amazon.txt
+https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main/adblock/native.huawei.txt
 https://raw.githubusercontent.com/hectorm/hmirror/master/data/disconnect.me-tracking/list.txt
 https://raw.githubusercontent.com/IcedComputer/Personal_Contained_Pihole/master/lists/blocks/adHosts.blocklist
 https://raw.githubusercontent.com/notracking/hosts-blocklists/master/hostnames.txt
@@ -62,9 +66,6 @@ https://s3.amazonaws.com/lists.disconnect.me/simple_ad.txt
 https://s3.amazonaws.com/lists.disconnect.me/simple_tracking.txt
 https://v.firebog.net/hosts/Prigent-Ads.txt
 https://www.github.developerdan.com/hosts/lists/ads-and-tracking-extended.txt
-https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/light.txt
-https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.amazon.txt
-https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.huawei.txt
 
 ## Social
 https://raw.githubusercontent.com/blocklistproject/Lists/master/facebook.txt
@@ -80,7 +81,7 @@ https://raw.githubusercontent.com/WillPresley/ZeroDot1_CoinBlockerList/refs/head
 
 ## DNS
 https://raw.githubusercontent.com/IcedComputer/Personal_Contained_Pihole/master/lists/blocks/dns.blocklist
-https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/doh.txt
+https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main/adblock/doh.txt
 
 
 ## Malware
@@ -100,7 +101,7 @@ https://raw.githubusercontent.com/AmnestyTech/investigations/master/2023-03-29_a
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2024-05-02_wintego_helios/domains.txt
 https://raw.githubusercontent.com/blocklistproject/Lists/master/malware.txt
 https://raw.githubusercontent.com/Firestorrrm/Minimal-Hosts-Blocker/master/malwarelist.txt
-https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/tif.txt
+https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main/adblock/tif.txt
 https://raw.githubusercontent.com/IcedComputer/Personal_Contained_Pihole/master/lists/blocks/MalBlock.blocklist
 https://raw.githubusercontent.com/RPiList/specials/master/Blocklisten/malware
 https://raw.githubusercontent.com/Ultimate-Hosts-Blacklist/quidsup_malicious-sites/master/domains.list
