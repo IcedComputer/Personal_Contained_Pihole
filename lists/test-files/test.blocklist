@@ -7,7 +7,7 @@
 # 
 # Created: 2023-04-25
 # Organized: 2025-12-07
-# Last Modified: 2026-04-04
+# Last Modified: 2026-12-03
 # Version: 1.0.1
 #
 # Description: 
@@ -35,11 +35,7 @@
 ## To dns.blocklist (DNS)
 
 ## Unknown
-a1799.dscapi2.akamai.net
-gameplayapi.intel.com
-huracan-936647329.us-east-1.elb.amazonaws.com
-mqtt.2030.ltsapis.goog 
-mtipv6.v.trpcdn.net
+
 
 ## end
 
