@@ -7,7 +7,7 @@
 # 
 # Created: 2023-04-23
 # Organized: 2025-12-07
-# Last Modified: 2026-04-04
+# Last Modified: 2026-12-03
 # Version: 1.0.1
 #
 # Description: 
@@ -25,7 +25,5 @@
 https://raw.githubusercontent.com/IcedComputer/Personal_Contained_Pihole/master/lists/test-files/test.blocklist
 
 
-## 2025-09-21
-https://raw.githubusercontent.com/IcedComputer/Personal_Contained_Pihole/master/lists/blocks/error.blocklist
 
 ## end
