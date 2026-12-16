@@ -7,7 +7,7 @@
 #
 # Created: 2020-07-03
 # Organized: 2025-12-07
-# Last Modified: 2026-12-03
+# Last Modified: 2026-12-17
 # Version: 1.0.1
 #
 # Description:
@@ -250,6 +250,8 @@ log-2.samsungacr.com
 log-activity.templates.inmobi.com
 log.internetat.tv
 logs.ads.vungle.com
+lr-hv-in.com
+lr-in.com
 ls.advp.apple.com
 m-metrics-prod-waf-metrictoggle.aws-stsd.capitalonegslbex.com
 market.android.com
@@ -314,6 +316,8 @@ pubads.g.doubleclick.net
 pubnative-assets.s3.amazonaws.com
 pubnative.net
 qwapi.apple.com
+r.logr-in.com
+r.logrocket.com
 rainydaymarketing.affise.com
 rainydaymarketing.g2afse.com
 redirect-1966248761.us-west-2.elb.amazonaws.com
