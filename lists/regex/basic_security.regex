@@ -7,7 +7,7 @@
 # 
 # Created: 2020-07-03
 # Organized: 2025-12-07
-# Last Modified: 2026-10-19
+# Last Modified: 2026-12-20
 # Version: 1.0.1
 #
 # Description: 
@@ -85,6 +85,24 @@
 (^|\.|-)web3000\.com$
 (^|\.|-)webcodez\.com
 (^|\.|-)yandex[-_\.]
+
+## 2026-12-20 Dedicated Pop-Under & Malvertising Ad CDNs
+(\.|^|-)ahacdn\.me$
+(\.|^|-)propellerads\.com$
+(\.|^|-)propu\.sh$
+(\.|^|-)onclkds\.com$
+(\.|^|-)exoclick\.com$
+(\.|^|-)exosrv\.com$
+(\.|^|-)trafficjunky\.net$
+(\.|^|-)trafficfactory\.biz$
+(\.|^|-)popads\.net$
+(\.|^|-)popcash\.net$
+(\.|^|-)juicyads\.com$
+(\.|^|-)adsterra\.com$
+(\.|^|-)highperformanceformat\.com$
+(\.|^|-)hilltopads\.net$
+(\.|^|-)tsyndicate\.com$
+
 
 ## end
 
