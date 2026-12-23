@@ -7,11 +7,11 @@
 #
 # Created: 2020-07-03
 # Organized: 2025-12-07
-# Last Modified: 2026-12-17
+# Last Modified: 2026-12-23
 # Version: 1.0.1
 #
 # Description:
-#   Comprehensive list of tracking, advertising, and analytics domains.
+#   A list of tracking, advertising, and analytics domains.
 #   Contains non-malicious but privacy-invasive hosts that collect user data,
 #   serve advertisements, or track user behavior across websites.
 #
@@ -42,6 +42,7 @@ adbluedigital.com
 adbrn.com
 adcenter.mobicow.com
 adcolony-elb.go2cloud.org
+addelivery-engine-api.voodoo-ads.io
 ade.googlesyndication.com
 adf-tm.everesttech.net
 adfonic.com
@@ -49,6 +50,8 @@ adiktivebanners.b-cdn.net
 admin.woobi.com
 admob-gmats.uc.r.appspot.com
 admob.googleblog.com
+adn-collector.voodoo-tech.io
+adn-sdk-config.voodoo-tech.io
 adplatform.vrtcal.com
 adpushup.typeform.com
 ads-1202260457.us-east-1.elb.amazonaws.com
@@ -98,6 +101,7 @@ afgtrwd1.com
 aimg.kwcdn.com
 amplitude.map.fastly.net
 analytics.snapchat.com
+api-gdpr.voodoo-tech.io
 api-tealeaf.goacoustic.com
 api.amplitude.com
 api.bidmachine.io
@@ -171,6 +175,7 @@ corp-mktg.s3.amazonaws.com
 cpxy.a-mo.net.cdn.cloudflare.net
 crash-metrics.sdk.inmobi.com
 creative-analytics.crossinstall.io
+crosspromo.voodoo.io
 cs.iadsdk.apple.com
 d.applovin.com
 d.applvn.com
@@ -200,6 +205,7 @@ firebase.com
 firebaseremoteconfig.googleapis.com
 fkp.samsungcloudsolution.com
 fkp.samsungcloudsolution.net
+front-logs.voodoo-ads.io
 game.internetat.tv
 gateway.unityads.unity3d.com
 gcp-bidders-us-east4.dataseat.com
@@ -339,6 +345,7 @@ securemetrics.apple.com
 snapads.com
 snapchat-proxy.appspot.com
 spadsync.com
+splash-screen.voodoo-ads.io
 srv-2017-10-23-06.pixel.parsely.com
 srv-2017-12-14-05.pixel.parsely.com
 srv-2017-12-18-17.pixel.parsely.com
@@ -379,6 +386,7 @@ tpr0m7.dlsdk.appsflyersdk.com
 tr.iadsdk.apple.com
 tracker-sp-elb-1474841806.us-east-1.elb.amazonaws.com
 tracker-us.adsmoloco.com
+trackers.voodoo-analytics.io
 tracking-2.us-east-1.prod.intspot.com
 tracking-3.us-east-1.prod.intspot.com
 trackinglb-1826511868.us-east-1.elb.amazonaws.com
