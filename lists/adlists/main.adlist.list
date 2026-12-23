@@ -96,15 +96,19 @@ https://raw.githubusercontent.com/AmnestyTech/investigations/master/2020-09-25_f
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-02-24_vietnam/indicators/domains.txt
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-05-28_qatar/domains.txt
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-10-07_donot/domains.txt
+https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-10-07_donot/domains.txt
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-12-16_cytrox/domains.txt
+https://raw.githubusercontent.com/AmnestyTech/investigations/master/2023-03-29_android_campaign/domains.txt
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2023-03-29_android_campaign/domains.txt
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2024-05-02_wintego_helios/domains.txt
 https://raw.githubusercontent.com/blocklistproject/Lists/master/malware.txt
 https://raw.githubusercontent.com/Firestorrrm/Minimal-Hosts-Blocker/master/malwarelist.txt
 https://raw.githubusercontent.com/hagezi/dns-blocklists/refs/heads/main/adblock/tif.txt
 https://raw.githubusercontent.com/IcedComputer/Personal_Contained_Pihole/master/lists/blocks/MalBlock.blocklist
+https://raw.githubusercontent.com/manic-code/Emerging-Malicious-Domain-Blocklist/main/hosts.txt
 https://raw.githubusercontent.com/mike-trewartha/Pi-hole-Talos-Threat-Blocklist/main/talos-threats.list
 https://raw.githubusercontent.com/RPiList/specials/master/Blocklisten/malware
+https://raw.githubusercontent.com/tweedge/emerging-threats-pihole/main/malicious.txt
 https://raw.githubusercontent.com/Ultimate-Hosts-Blacklist/quidsup_malicious-sites/master/domains.list
 https://raw.githubusercontent.com/Viranchee/CHEF-KOCH/refs/heads/master/Malware/CK's-Malware-FilterList.txt
 https://s3.amazonaws.com/lists.disconnect.me/simple_malvertising.txt
@@ -152,6 +156,11 @@ https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-07-18_n
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-07-18_nso/v3_domains.txt
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-07-18_nso/v4_domains.txt
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-07-18_nso/v4_validation_domains.txt
+https://raw.githubusercontent.com/0n1cOn3/The-Candiru-Blocklist/main/hosts.txt
+https://raw.githubusercontent.com/AmnestyTech/investigations/master/2024-05-02_wintego_helios/domains.txt
+https://raw.githubusercontent.com/AmnestyTech/investigations/master/2020-09-25_finfisher/domains.txt
+
+
 
 ## Stalkerware / Watchware
 https://raw.githubusercontent.com/AssoEchap/stalkerware-indicators/master/generated/hosts_full
