@@ -7,7 +7,7 @@
 # 
 # Created: 2020-07-03
 # Organized: 2025-12-07
-# Last Modified: 2026-12-03
+# Last Modified: 2026-12-23
 # Version: 1.0.0
 #
 # Description: 
@@ -139,13 +139,18 @@ https://www.stopforumspam.com/downloads/toxic_domains_whole.txt
 
 
 
-## NSO
+## NSO & Others
+https://raw.githubusercontent.com/0n1cOn3/The-Intellexa-Blocklist/main/hosts.txt
+https://raw.githubusercontent.com/0n1cOn3/The-NSO-Blacklist/main/hosts.txt
+https://raw.githubusercontent.com/0n1cOn3/The-Paragon-Blacklist/main/hosts.txt
+https://raw.githubusercontent.com/0n1cOn3/The-Spyware-Archive/main/hosts.txt
+https://raw.githubusercontent.com/AmnestyTech/investigations/ced17db13b47bee7bebdeb1faa606a1d174eedf0/2019-10-10_nso_morocco/domains.txt
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-07-18_nso/domains.txt
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-07-18_nso/v2_domains.txt
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-07-18_nso/v3_domains.txt
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-07-18_nso/v4_domains.txt
 https://raw.githubusercontent.com/AmnestyTech/investigations/master/2021-07-18_nso/v4_validation_domains.txt
-https://raw.githubusercontent.com/AmnestyTech/investigations/ced17db13b47bee7bebdeb1faa606a1d174eedf0/2019-10-10_nso_morocco/domains.txt
+
 
 ##Lifestyle - Vaping & Drugs
 https://blocklistproject.github.io/Lists/vaping.txt
